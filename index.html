@@ -1053,7 +1053,9 @@ body.locked .wrap{display:none}
     lastReportText:'', busy:false
   };
 
-  var MODELS=['gemini-flash-latest','gemini-3.6-flash','gemini-2.5-flash'];
+  // 기본 모델부터 순서대로 호출하고, 오류가 발생하면 다음 모델로 전환합니다.
+  // 2026-12 기준: Gemini 3.8 Flash → 3.6 Flash → 3.5 Flash-Lite
+  var MODELS=['gemini-3.8-flash','gemini-3.6-flash','gemini-3.5-flash-lite'];
   var activeModel='';
   var markersOn=true;
   function sevCls(s){ return s==='높음'?'h':(s==='중간'?'m':'l'); }
@@ -1318,7 +1320,7 @@ body.locked .wrap{display:none}
   function httpError(status, bodyText){
     if(status===400 && /API key/i.test(bodyText)) return 'API 키가 올바르지 않습니다. 키를 다시 확인해 주세요. (400)';
     if(status===401||status===403) return 'API 키가 올바르지 않거나 권한이 없습니다. 키를 다시 확인해 주세요. ('+status+')';
-    if(status===429) return '무료 사용량 한도를 초과했습니다. 잠시 후 다시 시도하세요. (429)';
+    if(status===429) return 'Gemini 요청 한도에 도달했습니다. 분당 요청 수(RPM), 분당 토큰(TPM), 일일 요청 수(RPD)를 확인한 뒤 잠시 후 다시 시도해 주세요. (429)';
     if(status===404) return '구글에서 이 모델명을 찾을 수 없습니다. 새 버전의 앱으로 업데이트하거나 잠시 후 다시 시도해 주세요. (404)';
     if(status>=500) return 'AI 서버가 일시적으로 혼잡합니다. 몇 분 뒤 다시 시도해 주세요. ('+status+')';
     var detail='';
@@ -1330,7 +1332,7 @@ body.locked .wrap{display:none}
   var chainTry=0;
   function fastMode(){ try{ return localStorage.getItem('siteSafeFast')!=='off'; }catch(e){ return true; } }
   function buildGenConfig(model, plain){
-    var g={temperature:0.2, response_mime_type:'application/json'};
+    var g={temperature:0.2, responseMimeType:'application/json'};
     if(!plain && fastMode()){
       var tc={};
       if(model.indexOf('gemini-2.5')===0){ tc.thinkingBudget=0; }
@@ -1339,12 +1341,15 @@ body.locked .wrap{display:none}
     }
     return g;
   }
-  function callGeminiAt(i, plain){
+  function callGeminiAt(i, plain, signal){
     var model=MODELS[i];
+    if(!model) return Promise.reject(new Error('사용 가능한 Gemini 모델을 모두 시도했지만 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
     var parts=[{text:buildPrompt()}];
-    state.photos.forEach(function(p){ parts.push({inline_data:{mime_type:p.mime,data:p.base64}}); });
+    state.photos.forEach(function(p){ parts.push({inlineData:{mimeType:p.mime,data:p.base64}}); });
     return fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent?key='+encodeURIComponent(keyEl.value.trim()),{
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      signal:signal,
       body: JSON.stringify({
         contents:[{parts:parts}],
         generationConfig:buildGenConfig(model, plain)
@@ -1353,24 +1358,56 @@ body.locked .wrap{display:none}
       return res.json().catch(function(){ return {}; }).then(function(j){
         if(!res.ok){
           var retriable=!!RETRIABLE[res.status];
-          if(res.status===400 && !plain && /thinking/i.test(JSON.stringify(j))) return callGeminiAt(i, true);
-          if(i+1<MODELS.length && (res.status===404||retriable)) return callGeminiAt(i+1);
+          if(res.status===400 && !plain && /thinking/i.test(JSON.stringify(j))) return callGeminiAt(i, true, signal);
+          if(i+1<MODELS.length && (res.status===404||retriable)) return callGeminiAt(i+1, false, signal);
           if(retriable && chainTry<2){
             chainTry++;
             var waitSec=4*chainTry;
             var st=$('statusText');
             if(st) st.textContent='AI 서버가 일시적으로 혼잡합니다. '+waitSec+'초 후 자동으로 다시 시도합니다… ('+chainTry+'/2)';
-            return new Promise(function(r){ setTimeout(r, waitSec*1000); }).then(function(){ return callGeminiAt(0); });
+            return new Promise(function(r){ setTimeout(r, waitSec*1000); }).then(function(){ return callGeminiAt(0, false, signal); });
           }
           throw new Error(httpError(res.status, JSON.stringify(j)));
         }
         activeModel=model;
-        try{ return extractJson(j.candidates[0].content.parts[0].text); }
-        catch(e){ throw new Error('AI가 빈 응답을 반환했습니다. 사진을 다시 올려 시도해 주세요.'); }
+        try{
+          var candidate=j && j.candidates && j.candidates[0];
+          var responseParts=candidate && candidate.content && candidate.content.parts;
+          var responseText='';
+          if(Array.isArray(responseParts)){
+            for(var pi=0;pi<responseParts.length;pi++){
+              if(responseParts[pi] && typeof responseParts[pi].text==='string'){
+                responseText+=responseParts[pi].text;
+              }
+            }
+          }
+          if(!responseText) throw new Error('empty response');
+          return extractJson(responseText);
+        }catch(e){
+          throw new Error('AI 응답을 읽지 못했습니다. 잠시 후 다시 분석해 주세요.');
+        }
       });
     });
   }
-  function callGemini(){ chainTry=0; return callGeminiAt(0); }
+
+  // 한 번의 분석 전체에 90초 제한을 적용합니다. 모델 전환/재시도 중에도
+  // 제한 시간이 유지되어 응답이 없는 상태로 무한 대기하지 않습니다.
+  function callGemini(){
+    chainTry=0;
+    if(typeof AbortController==='undefined'){
+      return Promise.reject(new Error('현재 브라우저가 요청 시간 제한 기능을 지원하지 않습니다. Edge 또는 Chrome을 최신 버전으로 업데이트해 주세요.'));
+    }
+    var controller=new AbortController();
+    var timeoutId=setTimeout(function(){ controller.abort(); },90000);
+    return callGeminiAt(0, false, controller.signal)
+      .catch(function(err){
+        if(err && err.name==='AbortError'){
+          throw new Error('AI 응답이 90초 동안 완료되지 않아 분석을 자동 종료했습니다. 잠시 후 다시 시도해 주세요. 계속 반복되면 Google AI Studio의 서비스 상태와 사용량을 확인해 주세요.');
+        }
+        throw err;
+      })
+      .finally(function(){ clearTimeout(timeoutId); });
+  }
 
   /* ── 결과 렌더 ─────────────── */
   var SEV_ORDER={'높음':0,'중간':1,'낮음':2};
@@ -1517,12 +1554,12 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       $('statusText').textContent='사진 '+state.photos.length+'장을 분석하고 있습니다… '+sec+'초 경과';
     },1000);
 
-    var meta=new Date().toLocaleString('ko-KR')+' · Gemini('+(activeModel||'자동선택')+')';
+    var analysisStartedAt=new Date().toLocaleString('ko-KR');
 
     var call = callGemini();
 
     call.then(function(data){
-      renderReport(data, meta);
+      renderReport(data, analysisStartedAt+' · Gemini('+(activeModel||'자동선택')+')');
     }).catch(function(err){
       var msg=(err && err.message)?err.message:'알 수 없는 오류가 발생했습니다.';
       if((err && (err.name==='TypeError'||/fetch/i.test(String(err))))&&!/API 키|한도|모델명|실패/.test(msg)){
