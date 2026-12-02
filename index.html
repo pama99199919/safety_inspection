@@ -453,6 +453,14 @@ body.locked .wrap{display:none}
 .u-sub{font-size:11.5px;color:var(--ink-soft);margin:4px 0 8px}
 .u-act{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .u-act select{width:auto;padding:5px 8px;font-size:12.5px}
+.filter-bar{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.filter-bar label{display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:var(--ink-soft)}
+.filter-bar select{width:100%;padding:8px;font-family:'IBM Plex Sans KR',sans-serif;font-size:13px;border:1.5px solid #C6C9CF;border-radius:7px;background:#fff;color:var(--ink)}
+.filter-bar .btn-sub{grid-column:1/-1}
+.team-edit{display:flex;gap:6px;align-items:center;margin:0 0 8px}
+.team-edit input{flex:1;min-width:0;padding:6px 9px;font-family:'IBM Plex Sans KR',sans-serif;font-size:12.5px;border:1.5px solid #C6C9CF;border-radius:6px;background:#fff;color:var(--ink)}
+.u-team{font-size:11.5px;font-weight:700;color:#2E5488}
+.rec summary .r-team{font-size:11px;font-weight:700;background:#ECF2FA;color:#2E5488;border-radius:3px;padding:1px 7px}
 .u-btn{border:1px solid #C6C9CF;background:#fff;border-radius:5px;font-size:12px;font-weight:700;padding:5px 10px;cursor:pointer;font-family:'IBM Plex Sans KR',sans-serif}
 .u-btn:hover{background:#F2F1EC}
 .u-btn.danger{color:var(--sev-high);border-color:#D8B8B8}
@@ -590,7 +598,7 @@ body.locked .wrap{display:none}
   <nav class="nav-tabs" id="navTabs" aria-label="메뉴">
     <button class="nav-tab active" data-v="work" type="button">점검하기</button>
     <button class="nav-tab" data-v="mine" type="button">내 기록</button>
-    <button class="nav-tab" data-v="all" data-need="viewAll" type="button">전체 통합</button>
+    <button class="nav-tab" data-v="all" type="button">전체 통합</button>
     <button class="nav-tab" data-v="admin" data-need="admin" type="button">계정 관리</button>
   </nav>
 
@@ -706,7 +714,7 @@ body.locked .wrap{display:none}
 
   <!-- 전체 통합 분석 (마스터·관리자) -->
   <section class="card vh" id="allView" data-view="all">
-    <div class="card-head">전체 통합 분석 <span class="tag">모든 계정</span></div>
+    <div class="card-head">전체 점검 내역 &amp; 통합 분석 <span class="tag">모든 계정 열람</span></div>
     <div class="card-body">
       <div class="stat-box">
         <div class="s-title">기간별 통계</div>
@@ -716,10 +724,16 @@ body.locked .wrap{display:none}
           <button class="p-tab" data-p="year">올해</button>
           <button class="p-tab" data-p="all">전체</button>
         </div>
-        <div class="s-sub">계정별 보기</div>
-        <div class="site-filter" id="aUserFilter"></div>
+        <div class="filter-bar" id="aFilters">
+          <label>계정<select id="fUser"></select></label>
+          <label>팀<select id="fTeam"></select></label>
+          <label>위험도<select id="fSev"></select></label>
+          <label>위험요인<select id="fCat"></select></label>
+          <button class="btn-sub" id="fReset" type="button">필터 초기화</button>
+        </div>
         <div class="stat-sum" id="aSum"></div>
         <div id="aBars"></div>
+        <div id="aTeamRows"></div>
         <div id="aUserRows"></div>
         <div id="aSiteRows"></div>
       </div>
@@ -735,6 +749,7 @@ body.locked .wrap{display:none}
   </section>
 
   <!-- 계정 관리 (마스터) -->
+  <datalist id="teamList"></datalist>
   <section class="card vh" id="adminView" data-view="admin">
     <div class="card-head">계정 관리 <span class="tag">MASTER</span></div>
     <div class="card-body">
@@ -755,9 +770,9 @@ body.locked .wrap{display:none}
 
       <div class="s-sub">권한 안내</div>
       <ul class="role-help">
-        <li><b>마스터</b> — 모든 기능. 계정 생성·삭제, 비밀번호 변경, 권한 부여, 전체 기록 열람·삭제</li>
-        <li><b>관리자</b> — 본인 점검 + 모든 계정의 점검 내역 열람·통합 분석 (계정 관리는 불가)</li>
-        <li><b>점검자</b> — 본인 점검과 본인 기록만 사용</li>
+        <li><b>마스터</b> — 모든 기능. 계정 승인·삭제, 권한 부여, 팀 지정, 전체 기록 삭제·백업·병합</li>
+        <li><b>점검자</b> — 점검하기 + 모든 계정의 점검 내역 열람·필터·통합 분석 (계정 관리는 불가)</li>
+        <li><b>팀</b> — 계정마다 마스터가 지정합니다. 점검 내역을 팀별로 모아 볼 때 쓰입니다.</li>
       </ul>
     </div>
   </section>
@@ -801,7 +816,8 @@ body.locked .wrap{display:none}
   });
 
   var KPREFIX='siteSafeKey:';
-  var ROLE_LABEL={master:'마스터',manager:'관리자',user:'점검자'};
+  var ROLE_LABEL={master:'마스터',manager:'점검자',user:'점검자'};
+  function normRole(r){ return r==='user'?'manager':r; }
   var PW_MIN=6, PW_MAX=64;
   var ID_RE=/^[A-Za-z0-9가-힣._-]{3,20}$/;
   var me=null, authMode='login', authBusy=false;
@@ -821,6 +837,7 @@ body.locked .wrap{display:none}
       email:p.email||'',
       authId:p.id,
       role:p.role,
+      team:(p.team||'').trim(),
       pending:p.account_status==='pending',
       disabled:p.account_status==='disabled',
       account_status:p.account_status,
@@ -836,7 +853,7 @@ body.locked .wrap{display:none}
   function can(p){
     if(!me) return false;
     if(p==='admin') return me.role==='master';
-    if(p==='viewAll') return me.role==='master'||me.role==='manager';
+    if(p==='viewAll') return true;  /* 모든 계정이 다른 사람의 점검 내역을 볼 수 있음 */
     return false;
   }
   function guard(){ return !!me; }
@@ -888,8 +905,21 @@ body.locked .wrap{display:none}
     if(/duplicate key|unique constraint/i.test(m)) return '이미 사용 중인 사용자 ID입니다. 다른 ID를 입력해 주세요.';
     return m;
   }
+  function directoryToUser(d){
+    return {id:d.login_id,name:d.display_name,email:'',authId:d.id,role:d.role,team:(d.team||'').trim(),
+      pending:false,disabled:false,account_status:'active',created:0};
+  }
   async function refreshUserCache(){
-    var res=await sb.from('profiles').select('id,login_id,display_name,email,role,account_status,created_at').order('created_at',{ascending:true});
+    if(me && me.role!=='master'){
+      /* 점검자: 이메일 없이 이름·팀만 담긴 명단을 받음 (계정·팀 필터용) */
+      var d=await sb.rpc('safety_member_directory');
+      if(!d.error && Array.isArray(d.data)){
+        userCache=d.data.map(directoryToUser);
+        if(!userCache.some(function(u){ return u.authId===me.authId; })) userCache.push(me);
+        return userCache;
+      }
+    }
+    var res=await sb.from('profiles').select('*').order('created_at',{ascending:true});
     if(res.error) throw res.error;
     userCache=(res.data||[]).map(profileToUser);
     updateBadge();
@@ -930,7 +960,7 @@ body.locked .wrap{display:none}
     b.textContent='계정 관리'+(n?' ('+n+')':'');
   }
   function refreshUserBar(){
-    $('ubName').textContent=me.name+' ('+me.id+')';
+    $('ubName').textContent=me.name+' ('+me.id+')'+(me.team?' · '+me.team:'');
     $('ubRole').textContent=ROLE_LABEL[me.role]||me.role;
   }
   function applyNav(){
@@ -964,14 +994,15 @@ body.locked .wrap{display:none}
     window.scrollTo(0,0);
   }
   async function enterApp(authUser){
-    var pr=await sb.from('profiles').select('id,login_id,display_name,email,role,account_status,created_at').eq('id',authUser.id).maybeSingle();
+    var pr=await sb.from('profiles').select('*').eq('id',authUser.id).maybeSingle();
     if(pr.error) throw pr.error;
-    if(!pr.data){ await sb.auth.signOut(); showAuth('login'); authError('사용자 프로필을 찾을 수 없습니다. 관리자에게 문의하세요.'); return; }
+    if(!pr.data){ await sb.auth.signOut(); showAuth('login'); authError('사용자 프로필을 찾을 수 없습니다. 마스터에게 문의하세요.'); return; }
     var u=profileToUser(pr.data);
     if(u.pending){ await sb.auth.signOut(); showAuth('login'); authError('가입 신청이 접수되어 있습니다. 마스터가 승인한 뒤 로그인할 수 있습니다.'); return; }
     if(u.disabled){ await sb.auth.signOut(); showAuth('login'); authError('비활성화된 계정입니다. 마스터에게 문의하세요.'); return; }
-    if(u.account_status!=='active'){ await sb.auth.signOut(); showAuth('login'); authError('계정 상태를 확인할 수 없습니다. 관리자에게 문의하세요.'); return; }
+    if(u.account_status!=='active'){ await sb.auth.signOut(); showAuth('login'); authError('계정 상태를 확인할 수 없습니다. 마스터에게 문의하세요.'); return; }
     me=u;
+    resetWorkScreen(false);
     try{
       await refreshUserCache();
       await refreshRecordCache();
@@ -1026,7 +1057,7 @@ body.locked .wrap{display:none}
   }
   async function forceLogout(msg){
     try{ await sb.auth.signOut(); }catch(e){}
-    me=null; userCache=[]; recordsCache=[]; keyEl.value='';
+    me=null; userCache=[]; recordsCache=[]; wipeUi();
     document.body.classList.add('locked');
     showAuth('login');
     if(msg) authError(msg);
@@ -1034,7 +1065,7 @@ body.locked .wrap{display:none}
   var recoveryMode=false;
   sb.auth.onAuthStateChange(function(event,session){
     if(event==='SIGNED_OUT' && me){
-      me=null; userCache=[]; recordsCache=[]; keyEl.value=''; document.body.classList.add('locked'); showAuth('login');
+      me=null; userCache=[]; recordsCache=[]; wipeUi(); document.body.classList.add('locked'); showAuth('login');
     }
     if(event==='PASSWORD_RECOVERY'){
       recoveryMode=true;
@@ -1547,6 +1578,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     $('errorBox').classList.remove('on');
     $('statusLine').classList.add('on');
     $('statusText').textContent='사진 '+state.photos.length+'장을 분석하고 있습니다… (보통 10~40초)';
+    var ep=state.epoch||0;
     var t0=Date.now();
     var tick=setInterval(function(){
       if(!state.busy){ clearInterval(tick); return; }
@@ -1559,8 +1591,10 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     var call = callGemini();
 
     call.then(function(data){
+      if((state.epoch||0)!==ep) return;
       renderReport(data, analysisStartedAt+' · Gemini('+(activeModel||'자동선택')+')');
     }).catch(function(err){
+      if((state.epoch||0)!==ep) return;
       var msg=(err && err.message)?err.message:'알 수 없는 오류가 발생했습니다.';
       if((err && (err.name==='TypeError'||/fetch/i.test(String(err))))&&!/API 키|한도|모델명|실패/.test(msg)){
         msg='인터넷 연결 또는 사내 네트워크(방화벽) 문제일 수 있습니다. 연결 상태를 확인하세요.';
@@ -1569,6 +1603,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       $('result').classList.remove('on');
     }).finally(function(){
       try{ clearInterval(tick); }catch(e){}
+      if((state.epoch||0)!==ep) return;
       state.busy=false;
       $('btnAnalyze').disabled=false;
       $('statusLine').classList.remove('on');
@@ -1589,17 +1624,39 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       document.body.removeChild(ta);
     }
   });
-  $('btnAgain').addEventListener('click',function(){
+  /* 점검하기 화면을 처음 상태로 되돌림 (로그아웃·로그인 시 이전 사용자의 사진·결과가 남지 않게 함) */
+  function resetWorkScreen(keepSite){
+    state.epoch=(state.epoch||0)+1;            /* 진행 중이던 분석 결과는 버림 */
     while(state.photos.length) state.photos.pop();
-    state.lastData=null; state.lastFindings=[];
+    state.lastData=null; state.lastFindings=[]; state.lastReportText='';
+    state.busy=false;
     clearMarkers();
     $('preview').classList.remove('on');
     $('fileGallery').value='';
     $('btnAnalyze').textContent='분석 시작';
     $('btnAnalyze').disabled=true;
     $('result').classList.remove('on');
-    $('uploadHint').textContent='다음 사진을 올려 주세요';
+    $('overallText').textContent=''; $('countBar').innerHTML=''; $('findings').innerHTML='';
+    $('resultTag').textContent='RESULT';
+    $('errorBox').classList.remove('on'); $('errorBox').textContent='';
+    $('statusLine').classList.remove('on');
+    $('uploadHint').textContent='분석 결과는 아래에 표시됩니다';
+    if(!keepSite) $('siteName').value='';
     renderThumbs();
+  }
+  /* 로그아웃 시 화면에 남아 있는 다른 계정의 내용까지 비움 */
+  function wipeUi(){
+    resetWorkScreen(false);
+    ['aList','aSum','aBars','aTeamRows','aUserRows','aSiteRows','recList','statSum','statBars','siteRows','siteFilter','userList','pendList'].forEach(function(id){
+      var el=$(id); if(el) el.innerHTML='';
+    });
+    $('aListTitle').textContent='점검 내역';
+    aUser=null; aTeam=null; aSev=null; aCat=null; aShown=[];
+    keyEl.value='';
+  }
+  $('btnAgain').addEventListener('click',function(){
+    resetWorkScreen(true);
+    $('uploadHint').textContent='다음 사진을 올려 주세요';
     window.scrollTo({top:0,behavior:'smooth'});
   });
   $('markerToggle').addEventListener('click',function(){
@@ -1797,7 +1854,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     var el=document.createElement('details');
     el.className='rec';
     el.innerHTML='<summary><span class="r-date">'+esc(d.toLocaleString('ko-KR'))+'</span>'
-      +(opt.showUser?'<span class="r-user'+(r._gone?' gone':'')+'">'+esc(r._uname||r.uname||r.uid||'')+'</span>':'')
+      +(opt.showUser?'<span class="r-user'+(r._gone?' gone':'')+'">'+esc(r._uname||r.uname||r.uid||'')+'</span>'+(r._team?'<span class="r-team">'+esc(r._team)+'</span>':''):'')
       +'<span class="r-site">'+esc(r.site||'현장 미입력')+' · '+r.n+'장</span>'
       +(cnt['높음']?'<span class="pill h">높음 '+cnt['높음']+'</span>':'')
       +(cnt['중간']?'<span class="pill m">중간 '+cnt['중간']+'</span>':'')
@@ -1872,7 +1929,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   }
 
   /* ═══ 전체 통합 분석 (마스터·관리자) ═══════════════════ */
-  var aPeriod='month', aUser=null, aShown=[];
+  var aPeriod='month', aUser=null, aTeam=null, aSev=null, aCat=null, aShown=[];
   var PL={week:'이번 주',month:'이번 달',year:'올해',all:'전체'};
   var PP={week:'지난 주',month:'지난 달',year:'작년'};
 
@@ -1884,6 +1941,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       c._uid=c.uid;
       c._uname=umap[c.uid]?umap[c.uid].name:(c.uname||c.uid);
       c._gone=!umap[c.uid];
+      c._team=umap[c.uid]?(umap[c.uid].team||''):'';
       all.push(c);
     });
     all.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
@@ -1917,72 +1975,122 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   function stamp(){ return new Date().toISOString().slice(0,10).replace(/-/g,''); }
   function fmtDate(ts){ return ts?new Date(ts).toLocaleDateString('ko-KR'):'-'; }
 
+  function fopt(v,label,sel){ return '<option value="'+esc(v)+'"'+(sel?' selected':'')+'>'+esc(label)+'</option>'; }
+  /* 계정·팀·위험도·위험요인 필터. skip으로 일부 조건은 건너뜀(비교표용) */
+  function applyFilters(list, skip){
+    skip=skip||{};
+    var out=[];
+    list.forEach(function(r){
+      if(!skip.user && aUser!==null && r._uid!==aUser) return;
+      if(!skip.team && aTeam!==null){
+        var t=r._team||'';
+        if(aTeam==='__NONE__'){ if(t!=='') return; } else if(t!==aTeam) return;
+      }
+      if(aSev||aCat){
+        var fs=(r.findings||[]).filter(function(f){ return (!aSev||f.severity===aSev)&&(!aCat||(f.category||'기타')===aCat); });
+        if(!fs.length) return;
+        var c=Object.assign({},r); c.findings=fs; out.push(c); return;
+      }
+      out.push(r);
+    });
+    return out;
+  }
   function renderAll(){
     if(!can('viewAll')) return;
     var all=loadAllRecs();
+    var koSort=function(x,y){ return String(x).localeCompare(String(y),'ko'); };
     var seen={}, members=[];
-    loadUsers().forEach(function(u){ seen[u.id]=1; members.push({id:u.id,name:u.name,gone:false}); });
-    all.forEach(function(r){ if(!seen[r._uid]){ seen[r._uid]=1; members.push({id:r._uid,name:r._uname,gone:true}); } });
-    members.sort(function(a,b){ return a.name.localeCompare(b.name,'ko'); });
+    loadUsers().forEach(function(u){ if(u.pending) return; seen[u.id]=1; members.push({id:u.id,name:u.name,team:u.team||'',gone:false}); });
+    all.forEach(function(r){ if(!seen[r._uid]){ seen[r._uid]=1; members.push({id:r._uid,name:r._uname,team:'',gone:true}); } });
+    members.sort(function(x,y){ return koSort(x.name,y.name); });
     if(aUser!==null && !seen[aUser]) aUser=null;
-    $('btnAllImport').style.display=can('admin')?'':'none';
+    var teamSet={}, hasNone=false;
+    members.forEach(function(m){ if(m.team) teamSet[m.team]=1; else hasNone=true; });
+    var teams=Object.keys(teamSet).sort(koSort);
+    if(aTeam!==null && aTeam!=='__NONE__' && !teamSet[aTeam]) aTeam=null;
+    var catCount={};
+    all.forEach(function(r){ (r.findings||[]).forEach(function(f){ var c=f.category||'기타'; catCount[c]=(catCount[c]||0)+1; }); });
+    var cats=Object.keys(catCount).sort(function(x,y){ return catCount[y]-catCount[x]; });
+    if(aCat!==null && !catCount[aCat]) aCat=null;
 
-    var ch='<button class="p-tab'+(aUser===null?' active':'')+'" data-u="__ALL__">전체 계정</button>';
-    members.forEach(function(m){
-      ch+='<button class="p-tab'+(aUser===m.id?' active':'')+'" data-u="'+esc(m.id)+'">'+esc(m.name)+(m.gone?' (계정 없음)':'')+'</button>';
-    });
-    $('aUserFilter').innerHTML=ch;
+    $('fUser').innerHTML=fopt('','전체 계정',aUser===null)+members.map(function(m){ return fopt(m.id,m.name+(m.team?' · '+m.team:'')+(m.gone?' (계정 없음)':''),aUser===m.id); }).join('');
+    $('fTeam').innerHTML=fopt('','전체 팀',aTeam===null)+teams.map(function(t){ return fopt(t,t,aTeam===t); }).join('')+(hasNone?fopt('__NONE__','팀 미지정',aTeam==='__NONE__'):'');
+    $('fSev').innerHTML=fopt('','전체 위험도',aSev===null)+['높음','중간','낮음'].map(function(v){ return fopt(v,v,aSev===v); }).join('');
+    $('fCat').innerHTML=fopt('','전체 위험요인',aCat===null)+cats.map(function(c){ return fopt(c,c+' ('+catCount[c]+')',aCat===c); }).join('');
+    $('btnAllImport').style.display=can('admin')?'':'none';
+    $('btnAllJson').style.display=can('admin')?'':'none';
     Array.prototype.forEach.call($('aTabs').querySelectorAll('.p-tab'),function(b){ b.classList.toggle('active', b.getAttribute('data-p')===aPeriod); });
 
-    var sum=$('aSum'), bars=$('aBars'), urows=$('aUserRows'), srows=$('aSiteRows'), list=$('aList');
+    var sum=$('aSum'), bars=$('aBars'), trows=$('aTeamRows'), urows=$('aUserRows'), srows=$('aSiteRows'), list=$('aList');
     if(!all.length){
       sum.textContent='아직 저장된 점검 기록이 없습니다';
-      bars.innerHTML=''; urows.innerHTML=''; srows.innerHTML=''; list.innerHTML=''; aShown=[];
+      bars.innerHTML=''; trows.innerHTML=''; urows.innerHTML=''; srows.innerHTML=''; list.innerHTML=''; aShown=[];
       $('aListTitle').textContent='점검 내역';
       return;
     }
     var rng=periodRange(aPeriod);
     function inCur(r){ return rng.curStart===0 || r.ts>=rng.curStart; }
     function inPrev(r){ return aPeriod!=='all' && r.ts>=rng.prevStart && r.ts<rng.curStart; }
-    var scope=(aUser===null)?all:all.filter(function(r){ return r._uid===aUser; });
-    var cur=scope.filter(inCur), prev=scope.filter(inPrev);
+    var scoped=applyFilters(all);
+    var cur=scoped.filter(inCur), prev=scoped.filter(inPrev);
     var a=aggOf(cur), pa=aggOf(prev);
     aShown=cur;
 
-    var scopeName=(aUser===null)?'전체 계정':(function(){ for(var i=0;i<members.length;i++){ if(members[i].id===aUser) return members[i].name; } return aUser; })();
-    var html='<b>'+PL[aPeriod]+' · '+esc(scopeName)+'</b>: 분석 <b>'+a.recs+'</b>회 · 지적 <b>'+a.tot+'</b>건 (높음 '+a.sev['높음']+' · 중간 '+a.sev['중간']+' · 낮음 '+a.sev['낮음']+')';
+    var parts=[PL[aPeriod]];
+    if(aUser===null) parts.push('전체 계정'); else { for(var i=0;i<members.length;i++){ if(members[i].id===aUser) parts.push(members[i].name); } }
+    if(aTeam!==null) parts.push(aTeam==='__NONE__'?'팀 미지정':aTeam);
+    if(aSev) parts.push('위험도 '+aSev);
+    if(aCat) parts.push(aCat);
+    var scopeName=parts.join(' · ');
+    var recLabel=(aSev||aCat)?'해당 점검':'분석';
+    var html='<b>'+esc(scopeName)+'</b>: '+recLabel+' <b>'+a.recs+'</b>회 · 지적 <b>'+a.tot+'</b>건 (높음 '+a.sev['높음']+' · 중간 '+a.sev['중간']+' · 낮음 '+a.sev['낮음']+')';
     if(aPeriod!=='all' && (a.recs||pa.recs)){
       var dR=a.recs-pa.recs, dT=a.tot-pa.tot;
-      var dH='분석 '+(dR>=0?'+':'')+dR+'회 · 지적 ';
+      var dH=recLabel+' '+(dR>=0?'+':'')+dR+'회 · 지적 ';
       dH+= dT>0 ? '<span class="delta-up">+'+dT+'건</span>' : (dT<0 ? '<span class="delta-down">'+dT+'건</span>' : '0건');
       html+='<div style="margin-top:4px">'+PP[aPeriod]+' 대비: '+dH+'</div>';
     }
     sum.innerHTML=html;
 
-    var cats=Object.keys(a.cat).sort(function(x,y){ return a.cat[y]-a.cat[x]; }).slice(0,6);
-    var maxC=cats.length?a.cat[cats[0]]:1;
-    bars.innerHTML=cats.map(function(c){
+    var topCats=Object.keys(a.cat).sort(function(x,y){ return a.cat[y]-a.cat[x]; }).slice(0,6);
+    var maxC=topCats.length?a.cat[topCats[0]]:1;
+    bars.innerHTML=topCats.map(function(c){
       return '<div class="bar-row"><span class="b-label">'+esc(c)+'</span><span class="b-track"><span class="b-bar" style="width:'+Math.round(a.cat[c]/maxC*100)+'%"></span></span><span class="b-n">'+a.cat[c]+'회</span></div>';
     }).join('');
 
-    /* 계정별 비교표 (기간 기준, 모든 계정) */
-    var byU={};
-    members.forEach(function(m){ byU[m.id]={m:m,recs:0,tot:0,h:0,mm:0,l:0,last:0}; });
-    all.forEach(function(r){
-      var o=byU[r._uid]; if(!o) return;
-      if(r.ts>o.last) o.last=r.ts;
-      if(!inCur(r)) return;
+    function tally(o,r){
       o.recs++;
       (r.findings||[]).forEach(function(f){
         o.tot++;
         if(f.severity==='높음') o.h++; else if(f.severity==='중간') o.mm++; else if(f.severity==='낮음') o.l++;
       });
-    });
-    var rowsU=members.map(function(m){ return byU[m.id]; }).sort(function(x,y){ return (y.recs-x.recs)||(y.tot-x.tot); });
+    }
     function cell(n,c){ return '<td class="'+(n?c:'zero')+'">'+n+'</td>'; }
-    urows.innerHTML='<div class="s-sub">계정별 비교 ('+PL[aPeriod]+')</div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>계정</th><th>분석</th><th>지적</th><th>높음</th><th>중간</th><th>낮음</th><th>마지막 점검</th></tr></thead><tbody>'
+
+    /* 팀별 비교 (계정·팀 필터는 적용하지 않고 기간·위험도·위험요인만 적용) */
+    if(teams.length){
+      var byT={};
+      members.forEach(function(m){ var k=m.team||'__NONE__'; var o=byT[k]||(byT[k]={name:m.team||'팀 미지정',accts:0,recs:0,tot:0,h:0,mm:0,l:0}); o.accts++; });
+      applyFilters(all,{user:true,team:true}).filter(inCur).forEach(function(r){
+        var k=(r._team||'')||'__NONE__'; var o=byT[k]||(byT[k]={name:'팀 미지정',accts:0,recs:0,tot:0,h:0,mm:0,l:0}); tally(o,r);
+      });
+      var rowsT=Object.keys(byT).map(function(k){ return byT[k]; }).sort(function(x,y){ return (y.recs-x.recs)||(y.tot-x.tot); });
+      trows.innerHTML='<div class="s-sub">팀별 비교 ('+PL[aPeriod]+')</div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>팀</th><th>계정</th><th>'+recLabel+'</th><th>지적</th><th>높음</th><th>중간</th><th>낮음</th></tr></thead><tbody>'
+        +rowsT.map(function(o){
+          return '<tr><td>'+esc(o.name)+'</td><td>'+o.accts+'</td><td'+(o.recs?'':' class="zero"')+'>'+o.recs+'</td><td'+(o.tot?'':' class="zero"')+'>'+o.tot+'</td>'+cell(o.h,'h')+cell(o.mm,'m')+cell(o.l,'l')+'</tr>';
+        }).join('')+'</tbody></table></div>';
+    } else trows.innerHTML='';
+
+    /* 계정별 비교 (계정 필터는 적용하지 않음) */
+    function inTeam(m){ return aTeam===null || (aTeam==='__NONE__'?!m.team:m.team===aTeam); }
+    var byU={};
+    members.filter(inTeam).forEach(function(m){ byU[m.id]={m:m,recs:0,tot:0,h:0,mm:0,l:0,last:0}; });
+    all.forEach(function(r){ var o=byU[r._uid]; if(o && r.ts>o.last) o.last=r.ts; });
+    applyFilters(all,{user:true}).filter(inCur).forEach(function(r){ var o=byU[r._uid]; if(o) tally(o,r); });
+    var rowsU=Object.keys(byU).map(function(k){ return byU[k]; }).sort(function(x,y){ return (y.recs-x.recs)||(y.tot-x.tot); });
+    urows.innerHTML='<div class="s-sub">계정별 비교 ('+PL[aPeriod]+')</div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>계정</th><th>팀</th><th>'+recLabel+'</th><th>지적</th><th>높음</th><th>중간</th><th>낮음</th><th>마지막 점검</th></tr></thead><tbody>'
       +rowsU.map(function(o){
-        return '<tr><td>'+esc(o.m.name)+(o.m.gone?' (계정 없음)':'')+' <span class="u-id">'+esc(o.m.id)+'</span></td>'
+        return '<tr><td>'+esc(o.m.name)+(o.m.gone?' (계정 없음)':'')+' <span class="u-id">'+esc(o.m.id)+'</span></td><td>'+esc(o.m.team||'-')+'</td>'
           +'<td'+(o.recs?'':' class="zero"')+'>'+o.recs+'</td><td'+(o.tot?'':' class="zero"')+'>'+o.tot+'</td>'
           +cell(o.h,'h')+cell(o.mm,'m')+cell(o.l,'l')+'<td>'+fmtDate(o.last)+'</td></tr>';
       }).join('')+'</tbody></table></div>';
@@ -1997,7 +2105,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       : '';
 
     var SHOW=50;
-    $('aListTitle').textContent='점검 내역 — '+PL[aPeriod]+' · '+scopeName+' ('+cur.length+'건'+(cur.length>SHOW?', 최근 '+SHOW+'건 표시':'')+')';
+    $('aListTitle').textContent='점검 내역 — '+scopeName+' ('+cur.length+'건'+(cur.length>SHOW?', 최근 '+SHOW+'건 표시':'')+')';
     list.innerHTML='';
     if(!cur.length){ list.innerHTML='<div class="stat-sum">이 조건의 점검 기록이 없습니다.</div>'; return; }
     cur.slice(0,SHOW).forEach(function(r){
@@ -2011,10 +2119,10 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   function csvCell(v){ v=String(v==null?'':v); return /[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }
   function exportCsv(){
     if(!aShown.length){ alert('내보낼 내역이 없습니다.'); return; }
-    var head=['점검일시','계정ID','이름','현장','사진수','번호','등급','분류','위치','문제점','조치','근거','확인필요','총평'];
+    var head=['점검일시','계정ID','이름','팀','현장','사진수','번호','등급','분류','위치','문제점','조치','근거','확인필요','총평'];
     var lines=[head.map(csvCell).join(',')];
     aShown.slice().sort(function(a,b){ return (a.ts||0)-(b.ts||0); }).forEach(function(r){
-      var base=[new Date(r.ts).toLocaleString('ko-KR'), r._uid, r._uname, r.site||'', r.n||''];
+      var base=[new Date(r.ts).toLocaleString('ko-KR'), r._uid, r._uname, r._team||'', r.site||'', r.n||''];
       var fs=r.findings||[];
       if(!fs.length){ lines.push(base.concat(['','없음','','','','','','',r.overall||'']).map(csvCell).join(',')); return; }
       fs.forEach(function(f,i){
@@ -2065,37 +2173,54 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   }
   function activeMasters(us){ return us.filter(function(u){ return u.role==='master'&&!u.disabled&&!u.pending; }).length; }
   function recCount(uid){ return recordsCache.filter(function(r){return r.uid===uid;}).length; }
+  function roleOptions(selected){
+    return ['manager','master'].map(function(r){ return '<option value="'+r+'"'+(normRole(selected)===r?' selected':'')+'>'+ROLE_LABEL[r]+'</option>'; }).join('');
+  }
   function renderUsers(){
     if(!can('admin')) return;
     var us=loadUsers().slice().sort(function(a,b){
-      var ra=a.role==='master'?0:(a.role==='manager'?1:2), rb=b.role==='master'?0:(b.role==='manager'?1:2);
+      var ra=a.role==='master'?0:1, rb=b.role==='master'?0:1;
       return (ra-rb)||a.id.localeCompare(b.id);
     });
+    var teamNames={}; us.forEach(function(u){ if(u.team) teamNames[u.team]=1; });
+    $('teamList').innerHTML=Object.keys(teamNames).sort().map(function(t){ return '<option value="'+esc(t)+'"></option>'; }).join('');
     var pend=us.filter(function(u){return u.pending;});
     $('pendTitle').style.display=pend.length?'':'none';
     $('pendList').innerHTML=pend.map(function(u){
       return '<div class="u-row pend"><div class="u-main"><b>'+esc(u.name)+'</b><span class="u-id">'+esc(u.id)+'</span><span class="u-chip off">가입 신청</span></div>'
         +'<div class="u-sub">'+esc(u.email||'이메일 없음')+' · 신청 '+fmtDate(u.created)+'</div>'
-        +'<div class="u-act"><select aria-label="부여할 권한"><option value="user">점검자</option><option value="manager">관리자</option><option value="master">마스터</option></select>'
+        +'<div class="team-edit"><input type="text" list="teamList" maxlength="20" placeholder="팀 지정 (예: 생산1팀)" data-team-pend="'+esc(u.id)+'"></div>'
+        +'<div class="u-act"><select aria-label="부여할 권한">'+roleOptions('manager')+'</select>'
         +'<button class="u-btn" data-act="approve" data-id="'+esc(u.id)+'">승인</button>'
         +'<button class="u-btn danger" data-act="reject" data-id="'+esc(u.id)+'">거절</button></div></div>';
     }).join('');
     $('userList').innerHTML=us.filter(function(u){return !u.pending;}).map(function(u){
       var self=u.authId===me.authId;
-      var sel='<select data-act="role" data-id="'+esc(u.id)+'"'+(self?' disabled title="본인 권한은 바꿀 수 없습니다"':'')+' aria-label="권한">'
-        +['user','manager','master'].map(function(r){return '<option value="'+r+'"'+(u.role===r?' selected':'')+'>'+ROLE_LABEL[r]+'</option>';}).join('')+'</select>';
+      var sel='<select data-act="role" data-id="'+esc(u.id)+'"'+(self?' disabled title="본인 권한은 바꿀 수 없습니다"':'')+' aria-label="권한">'+roleOptions(u.role)+'</select>';
       return '<div class="u-row'+(u.disabled?' off':'')+'">'
         +'<div class="u-main"><b>'+esc(u.name)+'</b><span class="u-id">'+esc(u.id)+'</span>'
-        +'<span class="u-chip '+esc(u.role)+'">'+ROLE_LABEL[u.role]+'</span>'
+        +'<span class="u-chip '+esc(normRole(u.role))+'">'+ROLE_LABEL[u.role]+'</span>'
+        +(u.team?'<span class="u-team">'+esc(u.team)+'</span>':'')
         +(u.disabled?'<span class="u-chip off">비활성</span>':'')
         +(self?'<span class="u-chip">나</span>':'')+'</div>'
         +'<div class="u-sub">'+esc(u.email||'이메일 없음')+' · 생성 '+fmtDate(u.created)+' · 점검 기록 '+recCount(u.id)+'건</div>'
+        +'<div class="team-edit"><input type="text" list="teamList" maxlength="20" placeholder="팀 (미지정)" value="'+esc(u.team||'')+'" data-team-for="'+esc(u.id)+'">'
+        +'<button class="u-btn" data-act="team" data-id="'+esc(u.id)+'">팀 저장</button></div>'
         +'<div class="u-act">'+sel
         +'<button class="u-btn" data-act="pw" data-id="'+esc(u.id)+'">비밀번호 재설정 메일</button>'
         +(self?'':'<button class="u-btn" data-act="toggle" data-id="'+esc(u.id)+'">'+(u.disabled?'활성화':'비활성화')+'</button>'
               +'<button class="u-btn danger" data-act="del" data-id="'+esc(u.id)+'">삭제</button>')
         +'</div></div>';
     }).join('');
+  }
+  async function setTeamRemote(u,team){
+    team=String(team||'').trim();
+    if(team.length>20) throw new Error('팀 이름은 20자 이하로 입력해 주세요.');
+    var r=await sb.rpc('safety_admin_set_team',{p_user_id:u.authId,p_team:team});
+    if(r.error){
+      if(/safety_admin_set_team|function/i.test(r.error.message||'')) throw new Error('팀 저장 함수가 아직 없습니다. Supabase 설정 SQL(팀 기능)을 먼저 실행해 주세요.');
+      throw r.error;
+    }
   }
   function addUserRaw(){
     admMsg('새 사용자는 로그인 화면의 계정 생성 메뉴에서 직접 가입 신청해야 합니다. 신청 후 이 화면에서 승인해 주세요.');
@@ -2108,12 +2233,19 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       if(act==='approve'){
         var row=document.querySelector('#pendList [data-act="approve"][data-id="'+id+'"]');
         var sel=row&&row.parentNode.querySelector('select');
-        var role=sel?sel.value:'user'; if(!ROLE_LABEL[role]) role='user';
+        var role=sel?sel.value:'manager'; if(!ROLE_LABEL[role]) role='manager';
         var res=await sb.rpc('safety_admin_update_profile',{
           p_user_id:u.authId,p_role:role,p_account_status:'active'
         });
         if(res.error) throw res.error;
-        admMsg('"'+u.id+'" 가입을 승인했습니다 ('+ROLE_LABEL[role]+').',true);
+        var tin=document.querySelector('#pendList input[data-team-pend="'+id+'"]');
+        var tv=tin?String(tin.value||'').trim():'';
+        if(tv) await setTeamRemote(u,tv);
+        admMsg('"'+u.id+'" 가입을 승인했습니다 ('+ROLE_LABEL[role]+(tv?' · '+tv:'')+').',true);
+      }else if(act==='team'){
+        var ti=document.querySelector('#userList input[data-team-for="'+id+'"]');
+        await setTeamRemote(u, ti?ti.value:'');
+        admMsg('"'+u.id+'" 계정의 팀을 '+((ti&&ti.value.trim())?('"'+ti.value.trim()+'"(으)로 지정'):'미지정으로 변경')+'했습니다.',true);
       }else if(act==='reject'){
         if(!confirm('"'+u.id+'" 가입 신청을 거절하고 계정을 삭제할까요?')) return;
         var del=await sb.rpc('safety_admin_delete_user',{p_user_id:u.authId,p_delete_records:true});
@@ -2250,12 +2382,16 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     Array.prototype.forEach.call($('aTabs').querySelectorAll('.p-tab'),function(b){
       b.addEventListener('click',function(){ aPeriod=b.getAttribute('data-p'); renderAll(); });
     });
-    $('aUserFilter').addEventListener('click',function(e){
-      var b=e.target.closest?e.target.closest('.p-tab'):null; if(!b) return;
-      var v=b.getAttribute('data-u'); aUser=(v==='__ALL__')?null:v; renderAll();
+    [['fUser','user'],['fTeam','team'],['fSev','sev'],['fCat','cat']].forEach(function(p){
+      $(p[0]).addEventListener('change',function(){
+        var v=this.value||null;
+        if(p[1]==='user') aUser=v; else if(p[1]==='team') aTeam=v; else if(p[1]==='sev') aSev=v; else aCat=v;
+        renderAll();
+      });
     });
+    $('fReset').addEventListener('click',function(){ aUser=null; aTeam=null; aSev=null; aCat=null; renderAll(); });
     $('btnAllCsv').addEventListener('click',function(){ if(guard()&&can('viewAll')) exportCsv(); });
-    $('btnAllJson').addEventListener('click',function(){ if(guard()&&can('viewAll')) exportAllJson(); });
+    $('btnAllJson').addEventListener('click',function(){ if(guard()&&can('admin')) exportAllJson(); });
     $('btnAllImport').addEventListener('click',function(){ if(guard()&&can('admin')) $('fileImportAll').click(); });
     $('fileImportAll').addEventListener('change',function(e){
       var f=e.target.files&&e.target.files[0]; if(f) importAllJson(f);
@@ -2263,9 +2399,9 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     });
     document.addEventListener('visibilitychange',function(){
       if(!document.hidden && me){
-        sb.from('profiles').select('account_status,role,display_name').eq('id',me.authId).maybeSingle().then(function(res){
+        sb.from('profiles').select('*').eq('id',me.authId).maybeSingle().then(function(res){
           if(res.error||!res.data||res.data.account_status!=='active') forceLogout('계정 상태가 변경되어 로그아웃되었습니다.');
-          else if(res.data.role!==me.role||res.data.display_name!==me.name){ enterApp({id:me.authId}); }
+          else if(res.data.role!==me.role||res.data.display_name!==me.name||(res.data.team||'').trim()!==(me.team||'')){ enterApp({id:me.authId}); }
         }).catch(function(){});
       }
     });
