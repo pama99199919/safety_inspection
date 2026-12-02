@@ -111,6 +111,10 @@ input:focus{outline:2.5px solid var(--safety-yellow);outline-offset:0;border-col
 .key-status{font-family:'IBM Plex Mono',monospace;font-size:11px;margin-top:5px}
 .key-status.saved{color:var(--ok)}
 .key-status.none{color:var(--sev-mid)}
+.key-status.bad{color:var(--sev-high)}
+.key-actions{display:none;gap:8px;margin-top:8px}
+.key-actions.on{display:flex}
+.key-actions .btn-sub{flex:none;padding:8px 14px;font-size:12.5px}
 
 /* ── 업로드 ─────────────── */
 .dropzone{
@@ -587,12 +591,16 @@ body.locked .wrap{display:none}
 
   <!-- API 키 설정 -->
   <section class="card" id="keyCard" data-view="work">
-    <div class="card-head">API 키 설정 <span class="tag">최초 1회</span></div>
+    <div class="card-head">API 키 설정 <span class="tag" id="keyTag">최초 1회</span></div>
     <div class="card-body">
       <div class="field">
         <label for="apiKey">Gemini API 키</label>
         <input type="password" id="apiKey" placeholder="AIza… 로 시작하는 키를 붙여넣으세요" autocomplete="off">
-        <div class="hint">발급 방법: ① <a href="https://aistudio.google.com" target="_blank" rel="noopener">aistudio.google.com</a> 접속 (구글 계정 로그인) → ② "API 키 가져오기" 클릭 → ③ "API 키 만들기" → ④ 나온 키를 위 칸에 붙여넣으세요. 발급은 무료이고 무료 사용량 안에서 쓸 수 있습니다.</div>
+        <div class="key-actions" id="keyActions">
+          <button type="button" class="btn-sub" id="btnKeySave">서버에 저장</button>
+          <button type="button" class="btn-sub" id="btnKeyClear">저장된 키 삭제</button>
+        </div>
+        <div class="hint" id="keyHint">발급 방법: ① <a href="https://aistudio.google.com" target="_blank" rel="noopener">aistudio.google.com</a> 접속 (구글 계정 로그인) → ② "API 키 가져오기" 클릭 → ③ "API 키 만들기" → ④ 나온 키를 위 칸에 붙여넣으세요. 발급은 무료이고 무료 사용량 안에서 쓸 수 있습니다.</div>
         <div class="key-status none" id="keyStatus">저장된 키 없음</div>
       </div>
     </div>
@@ -1010,7 +1018,7 @@ body.locked .wrap{display:none}
   }
   async function forceLogout(msg){
     try{ await sb.auth.signOut(); }catch(e){}
-    me=null; userCache=[]; recordsCache=[];
+    me=null; userCache=[]; recordsCache=[]; keyEl.value='';
     document.body.classList.add('locked');
     showAuth('login');
     if(msg) authError(msg);
@@ -1018,7 +1026,7 @@ body.locked .wrap{display:none}
   var recoveryMode=false;
   sb.auth.onAuthStateChange(function(event,session){
     if(event==='SIGNED_OUT' && me){
-      me=null; userCache=[]; recordsCache=[]; document.body.classList.add('locked'); showAuth('login');
+      me=null; userCache=[]; recordsCache=[]; keyEl.value=''; document.body.classList.add('locked'); showAuth('login');
     }
     if(event==='PASSWORD_RECOVERY'){
       recoveryMode=true;
@@ -1063,14 +1071,81 @@ body.locked .wrap{display:none}
       try{ localStorage.setItem('siteSafeFast', fm.checked?'on':'off'); }catch(e){}
     });
   })();
-  function refreshKeyStatus(){
-    var k=(keyEl.value||'').trim();
-    if(k){ keyStatus.textContent='✓ 키 저장됨 ('+k.slice(0,4)+'…)'; keyStatus.className='key-status saved'; }
-    else { keyStatus.textContent='저장된 키 없음'; keyStatus.className='key-status none'; }
+  /* ── API 키: 마스터가 서버(Supabase)에 한 번 저장하면 모든 계정이 자동으로 사용 ── */
+  var KEY_NAME='gemini_api_key';
+  var keyState={source:'none', serverOk:true, msg:'', bad:false}, keyMsgSeq=0;
+  function flashKey(msg,bad){
+    var my=++keyMsgSeq; keyState.msg=msg; keyState.bad=!!bad; applyKeyUi();
+    if(msg && !bad) setTimeout(function(){ if(my===keyMsgSeq){ keyState.msg=''; refreshKeyStatus(); } },4000);
   }
-  keyEl.addEventListener('change',function(){
-    LS.set({key:keyEl.value.trim()});
+  function maskKey(k){ return k.slice(0,4)+'…'; }
+  function refreshKeyStatus(){
+    var k=(keyEl.value||'').trim(), isMaster=!!(me&&me.role==='master');
+    var t='', cls='key-status none';
+    if(keyState.msg){ t=keyState.msg; cls='key-status '+(keyState.bad?'bad':'saved'); }
+    else if(k && keyState.source==='server'){ t=isMaster?'✓ 서버에 저장됨 ('+maskKey(k)+') — 모든 계정이 이 키를 사용합니다':'✓ 마스터가 저장한 공용 키를 사용 중입니다'; cls='key-status saved'; }
+    else if(k){ t='✓ 이 기기에만 저장됨 ('+maskKey(k)+')'+(isMaster?'':' — 마스터가 공용 키를 저장하면 자동으로 대체됩니다'); cls='key-status saved'; }
+    else { t=isMaster?'저장된 키 없음 — 입력하고 저장하면 모든 계정이 사용합니다':'공용 키가 아직 없습니다. 마스터에게 요청하거나 개인 키를 입력하세요'; }
+    if(!keyState.serverOk && !keyState.msg) t+=' (서버 저장소를 사용할 수 없어 이 기기에만 저장합니다)';
+    keyStatus.textContent=t; keyStatus.className=cls;
+  }
+  function applyKeyUi(){
+    var isMaster=!!(me&&me.role==='master');
+    var locked=!isMaster && keyState.source==='server';
+    keyEl.readOnly=locked;
+    $('keyActions').classList.toggle('on', isMaster && keyState.serverOk);
+    $('btnKeyClear').style.display=(isMaster && keyState.source==='server')?'':'none';
+    $('keyTag').textContent=isMaster?'최초 1회 · 모든 계정 공용':(locked?'공용 키 사용 중':'최초 1회');
+    $('keyHint').style.display=locked?'none':'';
     refreshKeyStatus();
+  }
+  async function saveServerKey(v){
+    var r;
+    if(v) r=await sb.from('safety_settings').upsert({key:KEY_NAME,value:v,updated_at:new Date().toISOString()},{onConflict:'key'});
+    else r=await sb.from('safety_settings').delete().eq('key',KEY_NAME);
+    if(r.error) throw r.error;
+  }
+  async function loadUserKey(){
+    keyState={source:'none',serverOk:true,msg:'',bad:false}; keyMsgSeq++;
+    var local=(LS.get().key||'').trim(), srv='', uploaded=false;
+    try{
+      var r=await sb.from('safety_settings').select('value').eq('key',KEY_NAME).maybeSingle();
+      if(r.error) throw r.error;
+      srv=((r.data&&r.data.value)||'').trim();
+    }catch(e){ keyState.serverOk=false; }
+    if(srv){ keyEl.value=srv; keyState.source='server'; }
+    else if(keyState.serverOk && me && me.role==='master' && local){
+      /* 기존에 이 기기에 저장해 둔 키가 있으면 최초 1회 서버로 올림 */
+      try{ await saveServerKey(local); keyEl.value=local; keyState.source='server'; uploaded=true; }
+      catch(e){ keyEl.value=local; keyState.source='local'; }
+    }
+    else { keyEl.value=local; keyState.source=local?'local':'none'; }
+    applyKeyUi();
+    if(uploaded) flashKey('✓ 이 기기의 키를 서버에 저장했습니다. 이제 모든 계정이 사용합니다.',false);
+  }
+  async function commitKey(){
+    var v=(keyEl.value||'').trim(), isMaster=!!(me&&me.role==='master');
+    if(keyEl.readOnly) return;
+    if(isMaster && keyState.serverOk){
+      try{
+        await saveServerKey(v);
+        keyState.source=v?'server':'none';
+        LS.set({key:''});
+        flashKey(v?'✓ 서버에 저장했습니다. 모든 계정이 이 키를 사용합니다.':'저장된 키를 삭제했습니다.',false);
+      }catch(e){
+        LS.set({key:v});
+        flashKey('서버 저장에 실패했습니다: '+errorText(e),true);
+      }
+      return;
+    }
+    keyMsgSeq++; keyState.msg=''; keyState.bad=false;
+    LS.set({key:v}); keyState.source=v?'local':'none'; applyKeyUi();
+  }
+  keyEl.addEventListener('change',commitKey);
+  $('btnKeySave').addEventListener('click',commitKey);
+  $('btnKeyClear').addEventListener('click',function(){
+    if(!confirm('서버에 저장된 공용 API 키를 삭제할까요? 모든 계정이 키를 쓸 수 없게 됩니다.')) return;
+    keyEl.value=''; commitKey();
   });
 
   /* ── 프롬프트 ─────────────── */
@@ -1424,7 +1499,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     if(!guard()) return;
     if(!state.photos.length){ showError('먼저 사진을 올려 주세요.'); return; }
     if(!(keyEl.value||'').trim()){
-      showError('처음 1회: 위 "API 키 설정"에 무료 Gemini 키를 붙여넣어 주세요. 발급 방법이 그 칸 아래에 적혀 있습니다.');
+      showError(me&&me.role==='master'?'처음 1회: 위 "API 키 설정"에 무료 Gemini 키를 붙여넣고 저장해 주세요. 한 번 저장하면 모든 계정이 사용합니다.':'아직 공용 API 키가 없습니다. 마스터에게 키 저장을 요청하거나, 위 칸에 개인 Gemini 키를 입력해 주세요.');
       $('keyCard').scrollIntoView({behavior:'smooth',block:'start'});
       keyEl.focus();
       return;
@@ -1757,7 +1832,6 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     });
   });
 
-  function loadUserKey(){ var c=LS.get(); keyEl.value=c.key||''; refreshKeyStatus(); }
   function loadUserSite(){
     try{ $('siteName').value=localStorage.getItem(SITEKEY+':'+me.id)||''; }catch(e){ $('siteName').value=''; }
   }
@@ -2157,6 +2231,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
         sb.from('profiles').select('account_status,role,display_name').eq('id',me.authId).maybeSingle().then(function(res){
           if(res.error||!res.data||res.data.account_status!=='active') forceLogout('계정 상태가 변경되어 로그아웃되었습니다.');
           else if(res.data.role!==me.role||res.data.display_name!==me.name){ enterApp({id:me.authId}); }
+          else if(me.role!=='master'){ loadUserKey(); }
         }).catch(function(){});
       }
     });
