@@ -996,7 +996,7 @@ body.locked .wrap{display:none}
     if(result.error){ authError(errorText(result.error)); return; }
     if(result.data.session) await sb.auth.signOut();
     showAuth('login');
-    authOk('가입 신청이 접수되었습니다. 이메일 인증을 완료한 뒤 마스터 승인을 기다려 주세요. 사용자 ID: '+id);
+    authOk('가입 신청이 접수되었습니다. 이메일 인증은 생략되며, 마스터 승인을 받은 뒤 로그인할 수 있습니다. 사용자 ID: '+id);
   }
   async function doResetRequest(email){
     email=String(email||'').trim().toLowerCase();
