@@ -501,9 +501,13 @@ body.locked .wrap{display:none}
       <h2 id="authTitle">로그인</h2>
       <p class="auth-desc" id="authDesc"></p>
       <form id="authForm" novalidate>
-        <div class="field">
-          <label for="authId">ID</label>
+        <div class="field" id="rowId">
+          <label for="authId">사용자 ID</label>
           <input type="text" id="authId" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="20" placeholder="영문·숫자·한글 3~20자">
+        </div>
+        <div class="field" id="rowEmail">
+          <label for="authEmail">이메일</label>
+          <input type="email" id="authEmail" autocomplete="email" inputmode="email" maxlength="254" placeholder="로그인에 사용할 이메일 주소">
         </div>
         <div class="field" id="rowName">
           <label for="authName">이름</label>
@@ -661,7 +665,7 @@ body.locked .wrap{display:none}
 
   <!-- 분석 기록 -->
   <section class="card vh" id="history" data-view="mine">
-    <div class="card-head">내 분석 기록 &amp; 반복 지적 통계 <span class="tag">이 브라우저에 저장</span></div>
+    <div class="card-head">내 분석 기록 &amp; 반복 지적 통계 <span class="tag">Supabase 저장</span></div>
     <div class="card-body">
       <div class="site-filter" id="siteFilter"></div>
       <div class="stat-box">
@@ -721,19 +725,11 @@ body.locked .wrap{display:none}
   <section class="card vh" id="adminView" data-view="admin">
     <div class="card-head">계정 관리 <span class="tag">MASTER</span></div>
     <div class="card-body">
-      <div class="s-sub" style="margin-top:0">새 계정 만들기</div>
-      <div class="adm-form">
-        <div class="field"><label for="nuId">ID</label><input type="text" id="nuId" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="영문·숫자·한글 3~20자"></div>
-        <div class="field"><label for="nuName">이름</label><input type="text" id="nuName" maxlength="20" autocomplete="off" placeholder="화면에 표시될 이름"></div>
-        <div class="field"><label for="nuPw">초기 비밀번호 (6글자 이상)</label><input type="password" id="nuPw" maxlength="64" autocomplete="new-password"></div>
-        <div class="field"><label for="nuRole">권한</label>
-          <select id="nuRole">
-            <option value="user">점검자</option>
-            <option value="manager">관리자</option>
-            <option value="master">마스터</option>
-          </select>
-        </div>
-        <button class="btn-sub" id="btnAddUser" type="button">계정 만들기</button>
+      <div class="s-sub" style="margin-top:0">새 계정 등록 방법</div>
+      <div class="notice" style="margin-top:8px">
+        새 사용자는 로그인 화면의 <b>계정 생성</b>에서 사용자 ID·이름·이메일·비밀번호를 입력해 가입 신청합니다.
+        가입 후 이 화면의 <b>승인 대기</b>에서 권한을 선택하고 승인하면 사용할 수 있습니다.
+        보안을 위해 브라우저에서 다른 사람의 비밀번호를 직접 생성하지 않습니다.
       </div>
       <div class="error-box" id="admErr" role="alert"></div>
       <div class="ok-box" id="admOk"></div>
@@ -769,303 +765,156 @@ body.locked .wrap{display:none}
 
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 (function(){
   'use strict';
   var $ = function(id){ return document.getElementById(id); };
 
-  /* ═══ 계정 · 로그인 · 권한 ═══════════════════════════ */
-  var SKEY='siteSafeSession', MSGKEY='siteSafeMsg', FKEY='siteSafeFails';
-  var UPREFIX='siteSafeU:', HPREFIX='siteSafeHist:', KPREFIX='siteSafeKey:';
+  /* ═══ Supabase 연결 ═════════════════════════════════ */
+  var SUPABASE_URL = 'https://csxupbvpkcygbtafrogk.supabase.co';
+  var SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_ohJUStIfdnTaJEJE-DdpaQ_RdBZEpsC';
+  if (!window.supabase || !window.supabase.createClient) {
+    alert('Supabase 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 새로고침해 주세요.');
+    return;
+  }
+  var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      storage: window.sessionStorage
+    }
+  });
+
+  var KPREFIX='siteSafeKey:';
   var ROLE_LABEL={master:'마스터',manager:'관리자',user:'점검자'};
   var PW_MIN=6, PW_MAX=64;
   var ID_RE=/^[A-Za-z0-9가-힣._-]{3,20}$/;
   var me=null, authMode='login', authBusy=false;
+  var userCache=[], recordsCache=[];
+  var pwTarget=null, pwSelf=false, recoveryMode=false;
 
-  function normId(s){ return String(s==null?'':s).trim().toLowerCase(); }
-  function loadUsers(){
-    var us=[];
-    for(var i=0;i<localStorage.length;i++){
-      var k=localStorage.key(i);
-      if(k&&k.indexOf(UPREFIX)===0){ try{ us.push(JSON.parse(localStorage.getItem(k))); }catch(e){} }
-    }
-    return us;
+  function normId(v){ return String(v==null?'':v).trim().toLowerCase(); }
+  function validPw(p){
+    if(typeof p!=='string'||p.length<PW_MIN||!p.trim()) return '비밀번호는 '+PW_MIN+'글자 이상이어야 합니다.';
+    if(p.length>PW_MAX) return '비밀번호는 '+PW_MAX+'글자 이하로 입력해 주세요.';
+    return '';
   }
-  function saveUsers(us){
-    try{
-      var keep={};
-      us.forEach(function(u){
-        var k=UPREFIX+u.id, j=JSON.stringify(u); keep[k]=1;
-        if(localStorage.getItem(k)!==j){ localStorage.setItem(k,j); }
-      });
-      for(var i=localStorage.length-1;i>=0;i--){
-        var k2=localStorage.key(i);
-        if(k2&&k2.indexOf(UPREFIX)===0&&!keep[k2]){ localStorage.removeItem(k2); }
-      }
-      updateBadge();
-      return true;
-    }catch(e){ return false; }
+  function profileToUser(p){
+    return {
+      id:p.login_id,
+      name:p.display_name,
+      email:p.email||'',
+      authId:p.id,
+      role:p.role,
+      pending:p.account_status==='pending',
+      disabled:p.account_status==='disabled',
+      account_status:p.account_status,
+      created:p.created_at?new Date(p.created_at).getTime():0
+    };
   }
+  function loadUsers(){ return userCache.slice(); }
   function findUser(id){
     id=normId(id);
-    try{ var j=localStorage.getItem(UPREFIX+id); return j?JSON.parse(j):null; }catch(e){ return null; }
+    for(var i=0;i<userCache.length;i++) if(userCache[i].id===id) return userCache[i];
+    return null;
   }
-  function publicUser(u){ return {id:u.id, name:u.name, role:u.role, pv:u.pv||1}; }
   function can(p){
     if(!me) return false;
     if(p==='admin') return me.role==='master';
     if(p==='viewAll') return me.role==='master'||me.role==='manager';
     return false;
   }
-  function validPw(p){
-    if(typeof p!=='string'||p.length<PW_MIN||!p.trim()) return '비밀번호는 '+PW_MIN+'글자 이상이어야 합니다.';
-    if(p.length>PW_MAX) return '비밀번호는 '+PW_MAX+'글자 이하로 입력해 주세요.';
-    return '';
-  }
-
-  /* ── 비밀번호 해시 (평문은 저장하지 않음) ── */
-  function toHex(bytes){ var s=''; for(var i=0;i<bytes.length;i++) s+=('0'+bytes[i].toString(16)).slice(-2); return s; }
-  function randHex(n){
-    var a=new Uint8Array(n);
-    if(window.crypto&&crypto.getRandomValues){ crypto.getRandomValues(a); }
-    else{ for(var i=0;i<n;i++) a[i]=Math.floor(Math.random()*256); }
-    return toHex(a);
-  }
-  var SHA_K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-  function sha256Hex(str){
-    var bin=unescape(encodeURIComponent(str)), l=bin.length, i, j;
-    var n=(((l+8)>>6)+1)*16, w=new Array(n);
-    for(i=0;i<n;i++) w[i]=0;
-    for(i=0;i<l;i++) w[i>>2]|=bin.charCodeAt(i)<<(24-(i%4)*8);
-    w[l>>2]|=0x80<<(24-(l%4)*8);
-    w[n-1]=l*8;
-    var H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    var W=new Array(64);
-    function rr(x,c){ return (x>>>c)|(x<<(32-c)); }
-    for(j=0;j<n;j+=16){
-      for(i=0;i<16;i++) W[i]=w[j+i];
-      for(i=16;i<64;i++){
-        var s0=rr(W[i-15],7)^rr(W[i-15],18)^(W[i-15]>>>3);
-        var s1=rr(W[i-2],17)^rr(W[i-2],19)^(W[i-2]>>>10);
-        W[i]=(W[i-16]+s0+W[i-7]+s1)|0;
-      }
-      var a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
-      for(i=0;i<64;i++){
-        var S1=rr(e,6)^rr(e,11)^rr(e,25);
-        var ch=(e&f)^(~e&g);
-        var t1=(h+S1+ch+SHA_K[i]+W[i])|0;
-        var S0=rr(a,2)^rr(a,13)^rr(a,22);
-        var mj=(a&b)^(a&c)^(b&c);
-        var t2=(S0+mj)|0;
-        h=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0;
-      }
-      H[0]=(H[0]+a)|0; H[1]=(H[1]+b)|0; H[2]=(H[2]+c)|0; H[3]=(H[3]+d)|0;
-      H[4]=(H[4]+e)|0; H[5]=(H[5]+f)|0; H[6]=(H[6]+g)|0; H[7]=(H[7]+h)|0;
-    }
-    var out='';
-    for(i=0;i<8;i++) out+=('00000000'+(H[i]>>>0).toString(16)).slice(-8);
-    return out;
-  }
-  function hasSubtle(){ return !!(window.crypto&&crypto.subtle&&window.TextEncoder); }
-  function defaultAlg(){ return hasSubtle()?'p1':'s1'; }
-  function hashPw(pw, salt, alg){
-    if(alg==='p1'){
-      if(!hasSubtle()) return Promise.reject(new Error('이 접속 환경(비보안 연결)에서는 비밀번호를 확인할 수 없습니다. https 주소 또는 최신 브라우저로 접속하세요.'));
-      var enc=new TextEncoder();
-      return crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']).then(function(k){
-        return crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},k,256);
-      }).then(function(buf){ return 'p1:'+toHex(new Uint8Array(buf)); });
-    }
-    return new Promise(function(resolve){
-      var h=salt+':'+pw;
-      for(var i=0;i<3000;i++) h=sha256Hex(h+':'+salt);
-      resolve('s1:'+h);
-    });
-  }
-  function makeUser(id, name, pw, role){
-    var salt=randHex(16), alg=defaultAlg();
-    return hashPw(pw,salt,alg).then(function(h){
-      return {id:id, name:name, role:role, salt:salt, alg:alg, hash:h, pv:1, disabled:false, created:Date.now(), lastLogin:0};
-    });
-  }
-
-  /* ── 세션: 탭/창을 닫으면 자동 삭제되는 sessionStorage 사용 ── */
-  function readSession(){ try{ return JSON.parse(sessionStorage.getItem(SKEY)||'null'); }catch(e){ return null; } }
-  function writeSession(u){ try{ sessionStorage.setItem(SKEY, JSON.stringify({id:u.id, pv:u.pv||1})); }catch(e){} }
-  function clearSession(){ try{ sessionStorage.removeItem(SKEY); }catch(e){} }
-  function forceLogout(msg){
-    clearSession();
-    try{ if(msg) sessionStorage.setItem(MSGKEY,msg); }catch(e){}
-    location.reload();
-  }
-  function guard(){
-    if(!me) return false;
-    var u=findUser(me.id);
-    if(!u||u.disabled||u.pending||(u.pv||1)!==(me.pv||1)){
-      forceLogout('계정 정보가 변경되어 로그아웃되었습니다. 다시 로그인해 주세요.');
-      return false;
-    }
-    var changed=(u.role!==me.role)||(u.name!==me.name);
-    me=publicUser(u);
-    if(changed){ refreshUserBar(); applyNav(); if(!viewAllowed(curView)) setView('work'); }
-    return true;
-  }
-  function updateBadge(){
-    try{
-      var b=document.querySelector('#navTabs [data-v="admin"]'); if(!b) return;
-      var n=0; loadUsers().forEach(function(u){ if(u.pending||u.resetReq) n++; });
-      b.textContent='계정 관리'+(n?' ('+n+')':'');
-    }catch(e){}
-  }
-
-  /* ── 로그인 화면 (로그인 / 계정 생성 / 비밀번호 찾기 / 최초 마스터) ── */
+  function guard(){ return !!me; }
   function authError(msg){ $('authOk').classList.remove('on'); var b=$('authErr'); b.textContent=msg; b.classList.add('on'); }
   function authOk(msg){ $('authErr').classList.remove('on'); var b=$('authOk'); b.textContent=msg; b.classList.add('on'); }
-  function setNet(kind, msg){
+  function setNet(kind,msg){
     var n=$('authNet');
     n.className='auth-net'+(kind?' on '+kind:'');
-    n.innerHTML=''; if(msg) n.appendChild(document.createTextNode(msg));
+    n.textContent=msg||'';
   }
   var AUTH_TEXT={
-    setup:['마스터 계정 만들기','처음 사용하는 시스템입니다. 모든 계정과 점검 내역을 관리할 마스터 계정을 먼저 만들어 주세요. 마스터 비밀번호는 분실하면 복구할 수 없으니 꼭 기억해 두세요.','마스터 계정 만들기'],
-    login:['로그인','ID와 비밀번호를 입력해 주세요.','로그인'],
-    signup:['계정 생성','ID·이름·비밀번호를 입력해 가입을 신청하세요. 마스터가 승인하면 로그인할 수 있습니다.','가입 신청'],
-    reset:['비밀번호 변경 요청','ID와 가입한 이름, 새로 쓸 비밀번호를 입력하세요. 마스터가 승인하면 새 비밀번호로 로그인할 수 있습니다.','변경 요청']
+    login:['로그인','이메일과 비밀번호를 입력해 주세요.','로그인'],
+    signup:['계정 생성','사용자 ID·이름·이메일·비밀번호를 입력해 가입 신청하세요. 첫 마스터 계정은 Supabase에서 최초 1회 지정하고, 이후 가입자는 마스터가 승인합니다.','가입 신청'],
+    reset:['비밀번호 재설정','가입한 이메일 주소로 비밀번호 재설정 링크를 보내드립니다.','재설정 메일 보내기']
   };
   function showAuth(mode){
     authMode=mode;
     document.body.classList.add('locked');
-    var t=AUTH_TEXT[mode], form=(mode!=='login');
+    var t=AUTH_TEXT[mode]||AUTH_TEXT.login;
     $('authTitle').textContent=t[0];
     $('authDesc').textContent=t[1];
     $('authSubmit').textContent=t[2];
-    $('authFoot').textContent='이 창을 닫으면 자동으로 로그아웃됩니다.';
-    $('rowName').style.display=form?'':'none';
-    $('rowPw2').style.display=form?'':'none';
-    $('lblPw').textContent=(mode==='reset')?'새 비밀번호':'비밀번호';
+    $('authFoot').textContent='로그인 세션은 현재 브라우저 탭에 유지됩니다.';
+    var signup=mode==='signup', reset=mode==='reset';
+    $('rowId').style.display=signup?'':'none';
+    $('rowName').style.display=signup?'':'none';
+    $('rowEmail').style.display='';
+    $('authEmail').required=true;
+    $('authPw').parentNode.style.display=reset?'none':'';
+    $('rowPw2').style.display=signup?'':'none';
+    $('lblPw').textContent='비밀번호';
     $('authTabs').style.display=(mode==='login'||mode==='signup')?'':'none';
-    Array.prototype.forEach.call($('authTabs').querySelectorAll('.auth-tab'),function(b){ b.classList.toggle('active', b.getAttribute('data-m')===mode); });
-    $('linkReset').style.display=(mode==='login')?'':'none';
-    $('linkBack').style.display=(mode==='reset')?'':'none';
-    $('authPw').setAttribute('autocomplete', (mode==='login')?'current-password':'new-password');
+    Array.prototype.forEach.call($('authTabs').querySelectorAll('.auth-tab'),function(b){
+      b.classList.toggle('active',b.getAttribute('data-m')===mode);
+    });
+    $('linkReset').style.display=mode==='login'?'':'none';
+    $('linkBack').style.display=reset?'':'none';
+    $('authPw').setAttribute('autocomplete',mode==='login'?'current-password':'new-password');
     $('authErr').classList.remove('on'); $('authOk').classList.remove('on');
-    ['authId','authName','authPw','authPw2'].forEach(function(id){ $(id).value=''; });
-    try{
-      var m=sessionStorage.getItem(MSGKEY);
-      if(m){ sessionStorage.removeItem(MSGKEY); authError(m); }
-    }catch(e){}
-    setTimeout(function(){ try{ $('authId').focus(); }catch(e){} },50);
+    ['authId','authName','authEmail','authPw','authPw2'].forEach(function(id){ $(id).value=''; });
+    setTimeout(function(){ try{ $(reset?'authEmail':(signup?'authId':'authEmail')).focus(); }catch(e){} },50);
   }
-  function getFails(){ try{ return JSON.parse(localStorage.getItem(FKEY)||'{}'); }catch(e){ return {}; } }
-  function setFails(o){ try{ localStorage.setItem(FKEY,JSON.stringify(o)); }catch(e){} }
-
-  function doLogin(id, pw){
-    var BAD='ID 또는 비밀번호가 올바르지 않습니다.';
-    var tracked=ID_RE.test(id);
-    var fails=getFails(), fo=fails[id]||{n:0,until:0};
-    if(tracked && fo.until>Date.now()){
-      authError('로그인 시도가 너무 많습니다. '+Math.ceil((fo.until-Date.now())/1000)+'초 후 다시 시도해 주세요.');
-      return Promise.resolve();
-    }
-    return Promise.resolve().then(function(){
-      var u=findUser(id);
-      var chk = u ? hashPw(pw,u.salt,u.alg||'p1').then(function(h){ return h===u.hash; })
-                  : hashPw(pw,'none','s1').then(function(){ return false; });
-      return chk.then(function(ok){
-        if(!ok){
-          if(tracked){
-            fo.n=(fo.n||0)+1;
-            if(fo.n>=5){ fo.n=0; fo.until=Date.now()+60000; }
-            fails[id]=fo; setFails(fails);
-          }
-          authError(BAD+(tracked&&fo.until>Date.now()?' (5회 실패 — 60초간 잠금)':''));
-          return;
-        }
-        if(u.pending){ authError('마스터의 승인을 기다리는 중입니다. 승인된 후에 로그인할 수 있습니다.'); return; }
-        if(u.disabled){ authError('비활성화된 계정입니다. 마스터에게 문의하세요.'); return; }
-        if(fails[id]){ delete fails[id]; setFails(fails); }
-        u.lastLogin=Date.now();
-        var us=loadUsers(); us=us.filter(function(x){ return x.id!==u.id; }); us.push(u);
-        saveUsers(us);
-        writeSession(u);
-        enterApp(u);
-      });
-    });
+  function errorText(err){
+    var m=err&&err.message?err.message:String(err||'알 수 없는 오류');
+    if(/Invalid login credentials/i.test(m)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    if(/Email not confirmed/i.test(m)) return '이메일 확인이 아직 완료되지 않았습니다. 받은 편지함에서 인증 링크를 눌러 주세요.';
+    if(/User already registered/i.test(m)) return '이미 가입된 이메일입니다. 로그인하거나 비밀번호 재설정을 이용하세요.';
+    if(/duplicate key|unique constraint/i.test(m)) return '이미 사용 중인 사용자 ID입니다. 다른 ID를 입력해 주세요.';
+    return m;
   }
-  function migrateLegacy(u){
-    /* 로그인 기능 추가 전에 이 브라우저에 쌓인 기록·API 키를 첫 마스터 계정으로 이전 */
-    try{
-      var raw=localStorage.getItem('siteSafeHistory');
-      if(raw){
-        var j=JSON.parse(raw), rs=Array.isArray(j.records)?j.records:[];
-        rs.forEach(function(r){ r.uid=u.id; r.uname=u.name; });
-        if(writeHistOf(u.id, rs)) localStorage.removeItem('siteSafeHistory');
-      }
-      var k=localStorage.getItem('siteSafeKey');
-      if(k){ localStorage.setItem(KPREFIX+u.id,k); localStorage.removeItem('siteSafeKey'); }
-      var s=localStorage.getItem('siteSafeSite');
-      if(s){ localStorage.setItem('siteSafeSite:'+u.id,s); localStorage.removeItem('siteSafeSite'); }
-    }catch(e){}
+  async function refreshUserCache(){
+    var res=await sb.from('profiles').select('id,login_id,display_name,email,role,account_status,created_at').order('created_at',{ascending:true});
+    if(res.error) throw res.error;
+    userCache=(res.data||[]).map(profileToUser);
+    updateBadge();
+    return userCache;
   }
-  function checkNewAccount(id, name, pw, pw2){
-    if(!ID_RE.test(id)) return 'ID는 영문·숫자·한글·._- 조합 3~20자로 입력해 주세요.';
-    if(name.length>20) return '이름은 20자 이하로 입력해 주세요.';
-    var pe=validPw(pw); if(pe) return pe;
-    if(pw!==pw2) return '비밀번호 확인이 일치하지 않습니다.';
-    return '';
+  function dbRowToRecord(row){
+    return {
+      id:row.legacy_id||row.id,
+      dbId:row.id,
+      uid:row.uid,
+      uname:row.uname,
+      ts:Number(row.ts)||0,
+      site:row.site||'',
+      n:Number(row.n)||0,
+      overall:row.overall||'',
+      findings:Array.isArray(row.findings)?row.findings:[],
+      thumbs:Array.isArray(row.thumbs)?row.thumbs:[],
+      model:row.model||'',
+      _uid:row.uid,
+      _uname:row.uname,
+      _gone:false
+    };
   }
-  function doSetup(id, name, pw, pw2){
-    return Promise.resolve().then(function(){
-      if(loadUsers().length){ showAuth('login'); authError('이미 마스터 계정이 만들어져 있습니다. 로그인해 주세요.'); return; }
-      name=(name||'').trim()||id;
-      var er=checkNewAccount(id,name,pw,pw2); if(er){ authError(er); return; }
-      return makeUser(id,name,pw,'master').then(function(u){
-        u.lastLogin=Date.now();
-        if(!saveUsers([u])){ authError('계정을 저장하지 못했습니다. 브라우저 저장공간(시크릿 모드 여부)을 확인하세요.'); return; }
-        migrateLegacy(u);
-        writeSession(u);
-        enterApp(u);
-      });
-    });
+  async function refreshRecordCache(){
+    var res=await sb.from('inspection_records').select('*').order('ts',{ascending:false});
+    if(res.error) throw res.error;
+    recordsCache=(res.data||[]).map(dbRowToRecord);
+    return recordsCache;
   }
-  function doSignup(id, name, pw, pw2){
-    name=(name||'').trim();
-    if(!name){ authError('이름을 입력해 주세요.'); return Promise.resolve(); }
-    var er=checkNewAccount(id,name,pw,pw2); if(er){ authError(er); return Promise.resolve(); }
-    return Promise.resolve().then(function(){
-      if(findUser(id)){ authError('이미 사용 중인 ID입니다. 다른 ID를 입력해 주세요.'); return; }
-      return makeUser(id,name,pw,'user').then(function(u){
-        u.pending=true; u.requested=Date.now();
-        var us=loadUsers(); us.push(u);
-        if(!saveUsers(us)){ authError('가입 신청을 저장하지 못했습니다.'); return; }
-        showAuth('login');
-        authOk('가입 신청이 접수되었습니다. 마스터가 승인하면 "'+id+'" 로 로그인할 수 있습니다.');
-      });
-    });
+  function loadHistOf(uid){
+    return recordsCache.filter(function(r){ return r.uid===uid; }).slice().sort(function(a,b){return b.ts-a.ts;});
   }
-  function doResetRequest(id, name, pw, pw2){
-    name=(name||'').trim();
-    if(!ID_RE.test(id)){ authError('ID를 확인해 주세요.'); return Promise.resolve(); }
-    if(!name){ authError('가입한 이름을 입력해 주세요.'); return Promise.resolve(); }
-    var pe=validPw(pw); if(pe){ authError(pe); return Promise.resolve(); }
-    if(pw!==pw2){ authError('비밀번호 확인이 일치하지 않습니다.'); return Promise.resolve(); }
-    return Promise.resolve().then(function(){
-      var u=findUser(id);
-      if(!u||u.name!==name){ authError('ID와 이름이 일치하는 계정이 없습니다.'); return; }
-      if(u.pending){ authError('아직 가입 승인 대기 중인 계정입니다.'); return; }
-      if(u.disabled){ authError('비활성화된 계정입니다. 마스터에게 문의하세요.'); return; }
-      var salt=randHex(16), alg=defaultAlg();
-      return hashPw(pw,salt,alg).then(function(h){
-        u.resetReq={ts:Date.now(), salt:salt, alg:alg, hash:h};
-        var us=loadUsers().filter(function(x){ return x.id!==u.id; }); us.push(u);
-        saveUsers(us);
-        showAuth('login');
-        authOk('비밀번호 변경 요청이 접수되었습니다. 마스터가 승인하면 새 비밀번호로 로그인할 수 있습니다.');
-      });
-    });
+  function loadHist(){ return me?loadHistOf(me.id):[]; }
+  function updateBadge(){
+    var b=document.querySelector('#navTabs [data-v="admin"]');
+    if(!b) return;
+    var n=userCache.filter(function(u){return u.pending;}).length;
+    b.textContent='계정 관리'+(n?' ('+n+')':'');
   }
-
-  /* ── 로그인 이후 화면 ── */
   function refreshUserBar(){
     $('ubName').textContent=me.name+' ('+me.id+')';
     $('ubRole').textContent=ROLE_LABEL[me.role]||me.role;
@@ -1085,30 +934,102 @@ body.locked .wrap{display:none}
   }
   function rerender(v){
     if(v==='mine') renderHistory();
-    if(v==='all') renderAll();
-    if(v==='admin') renderUsers();
+    if(v==='all') refreshRecordCache().then(renderAll).catch(function(e){alert('전체 기록을 새로고침하지 못했습니다: '+errorText(e));});
+    if(v==='admin') Promise.all([refreshUserCache(),refreshRecordCache()]).then(renderUsers).catch(function(e){admMsg('계정 목록을 불러오지 못했습니다: '+errorText(e));});
   }
   function setView(v){
     if(!viewAllowed(v)) v='work';
     curView=v;
     Array.prototype.forEach.call(document.querySelectorAll('[data-view]'),function(el){
-      el.classList.toggle('vh', el.getAttribute('data-view')!==v);
+      el.classList.toggle('vh',el.getAttribute('data-view')!==v);
     });
     Array.prototype.forEach.call(document.querySelectorAll('#navTabs .nav-tab'),function(b){
-      b.classList.toggle('active', b.getAttribute('data-v')===v);
+      b.classList.toggle('active',b.getAttribute('data-v')===v);
     });
     rerender(v);
     window.scrollTo(0,0);
   }
-  function enterApp(u){
-    me=publicUser(u);
+  async function enterApp(authUser){
+    var pr=await sb.from('profiles').select('id,login_id,display_name,email,role,account_status,created_at').eq('id',authUser.id).maybeSingle();
+    if(pr.error) throw pr.error;
+    if(!pr.data){ await sb.auth.signOut(); showAuth('login'); authError('사용자 프로필을 찾을 수 없습니다. 관리자에게 문의하세요.'); return; }
+    var u=profileToUser(pr.data);
+    if(u.pending){ await sb.auth.signOut(); showAuth('login'); authError('가입 신청이 접수되어 있습니다. 마스터가 승인한 뒤 로그인할 수 있습니다.'); return; }
+    if(u.disabled){ await sb.auth.signOut(); showAuth('login'); authError('비활성화된 계정입니다. 마스터에게 문의하세요.'); return; }
+    if(u.account_status!=='active'){ await sb.auth.signOut(); showAuth('login'); authError('계정 상태를 확인할 수 없습니다. 관리자에게 문의하세요.'); return; }
+    me=u;
+    try{
+      await refreshUserCache();
+      await refreshRecordCache();
+    }catch(e){
+      await sb.auth.signOut(); me=null; showAuth('login'); authError('Supabase 데이터를 불러오지 못했습니다: '+errorText(e)); return;
+    }
     document.body.classList.remove('locked');
-    refreshUserBar();
-    applyNav();
-    loadUserKey();
-    loadUserSite();
+    refreshUserBar(); applyNav(); loadUserKey(); loadUserSite();
+    setNet('info','Supabase 데이터베이스에 연결되었습니다.');
     setView('work');
   }
+  async function doLogin(email,pw){
+    var res=await sb.auth.signInWithPassword({email:email,password:pw});
+    if(res.error){ authError(errorText(res.error)); return; }
+    try{ await enterApp(res.data.user); }
+    catch(e){ await sb.auth.signOut(); authError('로그인 후 계정 정보를 확인하지 못했습니다: '+errorText(e)); }
+  }
+  async function doSignup(id,name,email,pw,pw2){
+    id=normId(id); name=String(name||'').trim(); email=String(email||'').trim().toLowerCase();
+    if(!ID_RE.test(id)){ authError('사용자 ID는 영문·숫자·한글·._- 조합 3~20자로 입력해 주세요.'); return; }
+    if(!name||name.length>20){ authError('이름은 1~20자로 입력해 주세요.'); return; }
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ authError('올바른 이메일 주소를 입력해 주세요.'); return; }
+    var pe=validPw(pw); if(pe){ authError(pe); return; }
+    if(pw!==pw2){ authError('비밀번호 확인이 일치하지 않습니다.'); return; }
+    var chk=await sb.rpc('safety_check_login_id',{p_login_id:id});
+    if(chk.error){ authError('사용자 ID 확인 함수가 준비되지 않았습니다. Supabase 설정 SQL을 먼저 실행해 주세요. '+errorText(chk.error)); return; }
+    if(chk.data!==true){ authError('이미 사용 중인 사용자 ID입니다. 다른 ID를 입력해 주세요.'); return; }
+    var result=await sb.auth.signUp({
+      email:email,
+      password:pw,
+      options:{
+        data:{login_id:id,display_name:name},
+        emailRedirectTo:window.location.origin+window.location.pathname
+      }
+    });
+    if(result.error){ authError(errorText(result.error)); return; }
+    if(result.data.session) await sb.auth.signOut();
+    showAuth('login');
+    authOk('가입 신청이 접수되었습니다. 이메일 인증을 완료한 뒤 마스터 승인을 기다려 주세요. 사용자 ID: '+id);
+  }
+  async function doResetRequest(email){
+    email=String(email||'').trim().toLowerCase();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ authError('가입한 이메일 주소를 정확히 입력해 주세요.'); return; }
+    var res=await sb.auth.resetPasswordForEmail(email,{
+      redirectTo:window.location.origin+window.location.pathname
+    });
+    if(res.error){ authError(errorText(res.error)); return; }
+    showAuth('login');
+    authOk('비밀번호 재설정 안내 메일을 요청했습니다. 이메일을 확인해 주세요. 계정이 존재하는지 여부는 보안을 위해 별도로 알려드리지 않습니다.');
+  }
+  async function forceLogout(msg){
+    try{ await sb.auth.signOut(); }catch(e){}
+    me=null; userCache=[]; recordsCache=[];
+    document.body.classList.add('locked');
+    showAuth('login');
+    if(msg) authError(msg);
+  }
+  var recoveryMode=false;
+  sb.auth.onAuthStateChange(function(event,session){
+    if(event==='SIGNED_OUT' && me){
+      me=null; userCache=[]; recordsCache=[]; document.body.classList.add('locked'); showAuth('login');
+    }
+    if(event==='PASSWORD_RECOVERY'){
+      recoveryMode=true;
+      pwSelf=true;
+      $('pwCurRow').style.display='none';
+      $('pwTitle').textContent='새 비밀번호 설정';
+      $('pwSub').textContent='이메일로 확인된 계정의 새 비밀번호를 입력하세요.';
+      $('pwErr').classList.remove('on');
+      $('pwModal').classList.add('on');
+    }
+  });
 
   /* ── 상태 ─────────────── */
   var state = {
@@ -1577,24 +1498,14 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     this.textContent=markersOn?'지점 표시 끄기':'지점 표시 켜기';
   });
 
-  /* ── 분석 기록 & 통계 ─────────────── */
+  /* ── 분석 기록 & 통계 (Supabase) ─────────────── */
   var SITEKEY='siteSafeSite', MAX_REC=30;
-  function histKey(uid){ return HPREFIX+uid; }
-  function loadHistOf(uid){
-    try{ var j=JSON.parse(localStorage.getItem(histKey(uid))||'{}'); return Array.isArray(j.records)?j.records:[]; }catch(e){ return []; }
-  }
-  function writeHistOf(uid, rs){
-    /* 저장공간이 모자라면 가장 오래된 기록부터 덜어내며 저장 (rs는 최신순 정렬)
-*/
-    var ok=false, tries=0;
-    do{ try{ localStorage.setItem(histKey(uid), JSON.stringify({records:rs})); ok=true; }
-        catch(e){ rs.pop(); tries++; } }while(!ok && rs.length>0 && tries<15);
-    return ok;
-  }
   function loadHist(){ return me?loadHistOf(me.id):[]; }
-  function persistHist(rs){
-    if(me) writeHistOf(me.id, rs);
-    renderHistory();
+  async function deleteRecordRemote(r){
+    if(!guard()||!r||!r.dbId) return;
+    var res=await sb.from('inspection_records').delete().eq('id',r.dbId);
+    if(res.error) throw res.error;
+    recordsCache=recordsCache.filter(function(x){return x.dbId!==r.dbId;});
   }
   function makeThumb(dataUrl){
     return new Promise(function(resolve){
@@ -1612,13 +1523,14 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       img.src=dataUrl;
     });
   }
-  function saveRecord(data){
+  async function saveRecord(data){
     if(!guard()) return;
-    var photoThumbs=state.photos.slice(0,6).map(function(p){ return makeThumb(p.dataUrl); });
-    Promise.all(photoThumbs).then(function(thumbs){
-      var rs=loadHist();
-      rs.push({
-        id:Date.now()+'-'+Math.floor(Math.random()*100000),
+    var photoThumbs=state.photos.slice(0,4).map(function(p){ return makeThumb(p.dataUrl); });
+    try{
+      var thumbs=await Promise.all(photoThumbs);
+      var legacyId=Date.now()+'-'+Math.floor(Math.random()*100000);
+      var payload={
+        user_id:me.authId,
         uid:me.id,
         uname:me.name,
         ts:Date.now(),
@@ -1627,12 +1539,20 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
         overall:data.overall||'',
         findings:data.findings||[],
         thumbs:thumbs,
-        model:activeModel||''
-      });
-      rs.sort(function(a,b){ return b.ts-a.ts; });
-      persistHist(rs);
+        model:activeModel||'',
+        legacy_id:legacyId
+      };
+      var res=await sb.from('inspection_records').insert(payload).select('*').single();
+      if(res.error) throw res.error;
+      recordsCache.unshift(dbRowToRecord(res.data));
+      recordsCache.sort(function(a,b){return b.ts-a.ts;});
       $('resultTag').textContent='RESULT · 기록 저장됨';
-    }).catch(function(){ /* 기록 저장 실패가 분석 결과를 막지는 않음 */ });
+      if(curView==='mine') renderHistory();
+      if(curView==='all'&&can('viewAll')) renderAll();
+    }catch(e){
+      $('resultTag').textContent='RESULT · 저장 실패';
+      showError('AI 분석은 완료됐지만 기록을 저장하지 못했습니다: '+errorText(e));
+    }
   }
   function miniMarkers(f, phIdx){
     var html='';
@@ -1737,7 +1657,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
     rs.forEach(function(r){
       list.appendChild(buildRecEl(r,{onDelete:function(){
         if(!confirm('이 기록을 삭제할까요?')) return;
-        persistHist(loadHist().filter(function(x){ return x.id!==r.id; }));
+        deleteRecordRemote(r).then(function(){ renderHistory(); }).catch(function(e){ alert('기록을 삭제하지 못했습니다: '+errorText(e)); });
       }}));
     });
   }
@@ -1803,11 +1723,18 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
         var have=loadHist(), ids={};
         have.forEach(function(x){ ids[x.id]=1; });
         var add=incoming.filter(function(r){ return r && Array.isArray(r.findings) && !(r.id && ids[r.id]); });
-        add.forEach(function(r){ r.uid=me.id; r.uname=me.name; });
-        var merged=have.concat(add);
-        merged.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
-        persistHist(merged.slice(0,MAX_REC));
-        alert('기록을 불러왔습니다.');
+        if(!add.length){ alert('새로 추가할 기록이 없습니다.'); return; }
+        var rows=add.map(function(r){ return {
+          user_id:me.authId, uid:me.id, uname:me.name,
+          ts:Number(r.ts)||Date.now(), site:r.site||'', n:Math.min(4,Number(r.n)||0),
+          overall:r.overall||'', findings:r.findings||[], thumbs:r.thumbs||[], model:r.model||'',
+          legacy_id:String(r.id||('import-'+Date.now()+'-'+Math.random()))
+        }; });
+        sb.from('inspection_records').upsert(rows,{onConflict:'user_id,legacy_id',ignoreDuplicates:true})
+          .then(async function(res){
+            if(res.error) throw res.error;
+            await refreshRecordCache(); renderHistory(); alert('기록 '+add.length+'건을 가져왔습니다.');
+          }).catch(function(err){ alert('기록을 가져오지 못했습니다: '+errorText(err)); });
       }catch(err){ alert('백업 파일을 읽지 못했습니다. 내보내기로 받은 파일인지 확인하세요.'); }
     };
     reader.readAsText(f);
@@ -1815,8 +1742,12 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   });
   $('btnClearHist').addEventListener('click',function(){
     if(!loadHist().length){ alert('저장된 기록이 없습니다.'); return; }
-    if(!confirm('모든 분석 기록을 삭제할까요? 되돌릴 수 없습니다.')) return;
-    persistHist([]);
+    if(!confirm('내 모든 분석 기록을 삭제할까요? 되돌릴 수 없습니다.')) return;
+    sb.from('inspection_records').delete().eq('user_id',me.authId)
+      .then(async function(res){
+        if(res.error) throw res.error;
+        await refreshRecordCache(); renderHistory();
+      }).catch(function(err){ alert('기록을 삭제하지 못했습니다: '+errorText(err)); });
   });
   Array.prototype.forEach.call(document.querySelectorAll('#pTabs .p-tab'),function(btn){
     btn.addEventListener('click',function(){
@@ -1839,17 +1770,13 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
   function loadAllRecs(){
     var umap={}, all=[];
     loadUsers().forEach(function(u){ umap[u.id]=u; });
-    for(var i=0;i<localStorage.length;i++){
-      var k=localStorage.key(i);
-      if(!k||k.indexOf(HPREFIX)!==0) continue;
-      var uid=k.slice(HPREFIX.length);
-      loadHistOf(uid).forEach(function(r){
-        r._uid=uid;
-        r._uname=umap[uid]?umap[uid].name:(r.uname||uid);
-        r._gone=!umap[uid];
-        all.push(r);
-      });
-    }
+    recordsCache.forEach(function(r){
+      var c=Object.assign({},r);
+      c._uid=c.uid;
+      c._uname=umap[c.uid]?umap[c.uid].name:(c.uname||c.uid);
+      c._gone=!umap[c.uid];
+      all.push(c);
+    });
     all.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
     return all;
   }
@@ -1968,8 +1895,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       list.appendChild(buildRecEl(r,{showUser:true, onDelete:can('admin')?function(){
         if(!guard()||!can('admin')) return;
         if(!confirm(r._uname+'님의 이 점검 기록을 삭제할까요?')) return;
-        writeHistOf(r._uid, loadHistOf(r._uid).filter(function(x){ return x.id!==r.id; }));
-        renderAll();
+        deleteRecordRemote(r).then(function(){ renderAll(); }).catch(function(e){ alert('기록을 삭제하지 못했습니다: '+errorText(e)); });
       }:null}));
     });
   }
@@ -2007,191 +1933,166 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
           if(!r||!Array.isArray(r.findings)||!uid||!ID_RE.test(uid)){ skipped++; return; }
           r.uid=uid; (groups[uid]=groups[uid]||[]).push(r);
         });
-        var added=0;
-        Object.keys(groups).forEach(function(uid){
-          var have=loadHistOf(uid), ids={};
-          have.forEach(function(x){ ids[x.id]=1; });
-          groups[uid].forEach(function(r){ if(!r.id||!ids[r.id]){ have.push(r); if(r.id) ids[r.id]=1; added++; } });
-          have.sort(function(x,y){ return (y.ts||0)-(x.ts||0); });
-          writeHistOf(uid, have.slice(0,MAX_REC));
-        });
-        alert('기록 '+added+'건을 병합했습니다.'+(skipped?'\n(계정 ID가 없는 기록 '+skipped+'건은 건너뜀)':'')+'\n계정이 없는 ID의 기록은 "계정 없음"으로 표시되며, 같은 ID로 계정을 만들면 이어서 사용됩니다.');
-        renderAll();
+        var allIncoming=[];
+        Object.keys(groups).forEach(function(uid){ groups[uid].forEach(function(r){ allIncoming.push(r); }); });
+        if(!allIncoming.length){ alert('가져올 유효한 기록이 없습니다.'); return; }
+        sb.rpc('safety_admin_import_records',{p_records:allIncoming}).then(async function(res){
+          if(res.error) throw res.error;
+          await refreshRecordCache();
+          alert('기록 '+res.data+'건을 병합했습니다.'+(skipped?'\n(계정 ID가 없는 기록 '+skipped+'건은 건너뜀)':''));
+          renderAll();
+        }).catch(function(err){ alert('기록을 병합하지 못했습니다: '+errorText(err)); });
       }catch(err){ alert('백업 파일을 읽지 못했습니다. 이 프로그램에서 내보낸 JSON 파일인지 확인하세요.'); }
     };
     reader.readAsText(file);
   }
 
   /* ═══ 계정 관리 (마스터) ═══════════════════════════════ */
-  function admMsg(text, ok){
-    var e=$('admErr'), o=$('admOk');
+  function admMsg(text,ok){
+    var e=$('admErr'),o=$('admOk');
     e.classList.remove('on'); o.classList.remove('on');
     if(!text) return;
     var b=ok?o:e; b.textContent=text; b.classList.add('on');
   }
   function activeMasters(us){ return us.filter(function(u){ return u.role==='master'&&!u.disabled&&!u.pending; }).length; }
-  function recCount(uid){ return loadHistOf(uid).length; }
+  function recCount(uid){ return recordsCache.filter(function(r){return r.uid===uid;}).length; }
   function renderUsers(){
     if(!can('admin')) return;
     var us=loadUsers().slice().sort(function(a,b){
       var ra=a.role==='master'?0:(a.role==='manager'?1:2), rb=b.role==='master'?0:(b.role==='manager'?1:2);
       return (ra-rb)||a.id.localeCompare(b.id);
     });
-    var pend=us.filter(function(u){ return u.pending; });
-    var reqs=us.filter(function(u){ return !u.pending && u.resetReq; });
-    $('pendTitle').style.display=(pend.length||reqs.length)?'':'none';
+    var pend=us.filter(function(u){return u.pending;});
+    $('pendTitle').style.display=pend.length?'':'none';
     $('pendList').innerHTML=pend.map(function(u){
       return '<div class="u-row pend"><div class="u-main"><b>'+esc(u.name)+'</b><span class="u-id">'+esc(u.id)+'</span><span class="u-chip off">가입 신청</span></div>'
-        +'<div class="u-sub">신청 '+(u.requested?new Date(u.requested).toLocaleString('ko-KR'):'-')+'</div>'
+        +'<div class="u-sub">'+esc(u.email||'이메일 없음')+' · 신청 '+fmtDate(u.created)+'</div>'
         +'<div class="u-act"><select aria-label="부여할 권한"><option value="user">점검자</option><option value="manager">관리자</option><option value="master">마스터</option></select>'
         +'<button class="u-btn" data-act="approve" data-id="'+esc(u.id)+'">승인</button>'
         +'<button class="u-btn danger" data-act="reject" data-id="'+esc(u.id)+'">거절</button></div></div>';
-    }).join('')+reqs.map(function(u){
-      return '<div class="u-row pend"><div class="u-main"><b>'+esc(u.name)+'</b><span class="u-id">'+esc(u.id)+'</span><span class="u-chip off">비밀번호 변경 요청</span></div>'
-        +'<div class="u-sub">요청 '+new Date(u.resetReq.ts).toLocaleString('ko-KR')+' · 이름이 일치해 접수된 요청입니다. 본인 요청인지 확인 후 승인하세요.</div>'
-        +'<div class="u-act"><button class="u-btn" data-act="rapprove" data-id="'+esc(u.id)+'">승인</button>'
-        +'<button class="u-btn danger" data-act="rreject" data-id="'+esc(u.id)+'">거절</button></div></div>';
     }).join('');
-    us=us.filter(function(u){ return !u.pending; });
-    $('userList').innerHTML=us.map(function(u){
-      var self=(u.id===me.id);
+    $('userList').innerHTML=us.filter(function(u){return !u.pending;}).map(function(u){
+      var self=u.authId===me.authId;
       var sel='<select data-act="role" data-id="'+esc(u.id)+'"'+(self?' disabled title="본인 권한은 바꿀 수 없습니다"':'')+' aria-label="권한">'
-        +['user','manager','master'].map(function(r){ return '<option value="'+r+'"'+(u.role===r?' selected':'')+'>'+ROLE_LABEL[r]+'</option>'; }).join('')+'</select>';
+        +['user','manager','master'].map(function(r){return '<option value="'+r+'"'+(u.role===r?' selected':'')+'>'+ROLE_LABEL[r]+'</option>';}).join('')+'</select>';
       return '<div class="u-row'+(u.disabled?' off':'')+'">'
         +'<div class="u-main"><b>'+esc(u.name)+'</b><span class="u-id">'+esc(u.id)+'</span>'
         +'<span class="u-chip '+esc(u.role)+'">'+ROLE_LABEL[u.role]+'</span>'
         +(u.disabled?'<span class="u-chip off">비활성</span>':'')
         +(self?'<span class="u-chip">나</span>':'')+'</div>'
-        +'<div class="u-sub">생성 '+fmtDate(u.created)+' · 마지막 로그인 '+(u.lastLogin?new Date(u.lastLogin).toLocaleString('ko-KR'):'없음')+' · 점검 기록 '+recCount(u.id)+'건</div>'
+        +'<div class="u-sub">'+esc(u.email||'이메일 없음')+' · 생성 '+fmtDate(u.created)+' · 점검 기록 '+recCount(u.id)+'건</div>'
         +'<div class="u-act">'+sel
-        +'<button class="u-btn" data-act="pw" data-id="'+esc(u.id)+'">비밀번호 변경</button>'
+        +'<button class="u-btn" data-act="pw" data-id="'+esc(u.id)+'">비밀번호 재설정 메일</button>'
         +(self?'':'<button class="u-btn" data-act="toggle" data-id="'+esc(u.id)+'">'+(u.disabled?'활성화':'비활성화')+'</button>'
               +'<button class="u-btn danger" data-act="del" data-id="'+esc(u.id)+'">삭제</button>')
         +'</div></div>';
     }).join('');
   }
   function addUserRaw(){
-    if(!guard()||!can('admin')) return;
-    admMsg('');
-    var id=normId($('nuId').value), name=($('nuName').value||'').trim()||id, pw=$('nuPw').value, role=$('nuRole').value;
-    if(!ID_RE.test(id)){ admMsg('ID는 영문·숫자·한글·._- 조합 3~20자로 입력해 주세요.'); return; }
-    if(name.length>20){ admMsg('이름은 20자 이하로 입력해 주세요.'); return; }
-    var pe=validPw(pw); if(pe){ admMsg(pe); return; }
-    if(!ROLE_LABEL[role]) role='user';
-    if(findUser(id)){ admMsg('이미 사용 중인 ID입니다.'); return; }
-    makeUser(id,name,pw,role).then(function(u){
-      var us=loadUsers();
-      if(us.some(function(x){ return x.id===id; })){ admMsg('이미 사용 중인 ID입니다.'); return; }
-      us.push(u);
-      if(!saveUsers(us)){ admMsg('계정을 저장하지 못했습니다. 저장공간을 확인하세요.'); return; }
-      $('nuId').value=''; $('nuName').value=''; $('nuPw').value=''; $('nuRole').value='user';
-      admMsg('계정 "'+id+'" ('+ROLE_LABEL[role]+')을 만들었습니다. 초기 비밀번호를 본인에게 전달하세요.', true);
-      renderUsers();
-    }).catch(function(e){ admMsg(e.message||'계정을 만들지 못했습니다.'); });
+    admMsg('새 사용자는 로그인 화면의 계정 생성 메뉴에서 직접 가입 신청해야 합니다. 신청 후 이 화면에서 승인해 주세요.');
   }
-  function userActionRaw(act, id){
+  async function userActionRaw(act,id){
     if(!guard()||!can('admin')) return;
     admMsg('');
-    var us=loadUsers(), u=null, idx=-1;
-    for(var i=0;i<us.length;i++){ if(us[i].id===id){ u=us[i]; idx=i; } }
-    if(!u) return;
-    if(act==='pw'){ openPwModal(id, id===me.id); return; }
-    if(act==='approve'){
-      var row=document.querySelector('#pendList [data-act="approve"][data-id="'+id+'"]');
-      var sel=row&&row.parentNode.querySelector('select');
-      var role=sel?sel.value:'user'; if(!ROLE_LABEL[role]) role='user';
-      u.pending=false; delete u.requested; u.role=role;
-      saveUsers(us); admMsg('"'+u.id+'" 가입을 승인했습니다 ('+ROLE_LABEL[role]+').', true); renderUsers(); return;
-    }
-    if(act==='reject'){
-      if(!confirm('"'+u.id+'" 가입 신청을 거절(삭제)할까요?')) return;
-      us.splice(idx,1); saveUsers(us); admMsg('가입 신청을 거절했습니다.', true); renderUsers(); return;
-    }
-    if(act==='rapprove'){
-      if(u.id===me.id){ admMsg('본인의 비밀번호 변경 요청은 다른 마스터가 승인해야 합니다.'); return; }
-      if(!u.resetReq){ renderUsers(); return; }
-      u.salt=u.resetReq.salt; u.alg=u.resetReq.alg; u.hash=u.resetReq.hash; u.pv=(u.pv||1)+1; delete u.resetReq;
-      saveUsers(us); admMsg('"'+u.id+'" 계정의 비밀번호 변경을 승인했습니다. 본인에게 알려 주세요.', true); renderUsers(); return;
-    }
-    if(act==='rreject'){
-      delete u.resetReq; saveUsers(us); admMsg('비밀번호 변경 요청을 거절했습니다.', true); renderUsers(); return;
-    }
-    if(act==='toggle'){
-      if(u.id===me.id){ admMsg('본인 계정은 비활성화할 수 없습니다.'); return; }
-      if(!u.disabled && u.role==='master' && activeMasters(us)<=1){ admMsg('마지막 마스터 계정은 비활성화할 수 없습니다.'); return; }
-      u.disabled=!u.disabled; u.pv=(u.pv||1)+1;
-      saveUsers(us); admMsg('"'+u.id+'" 계정을 '+(u.disabled?'비활성화':'활성화')+'했습니다.', true); renderUsers(); return;
-    }
-    if(act==='del'){
-      if(u.id===me.id){ admMsg('본인 계정은 삭제할 수 없습니다.'); return; }
-      if(u.role==='master' && activeMasters(us)<=1){ admMsg('마지막 마스터 계정은 삭제할 수 없습니다.'); return; }
-      if(!confirm('"'+u.name+' ('+u.id+')" 계정을 삭제할까요?')) return;
-      var n=recCount(u.id)||0;
-      var delRec=false;
-      if(n && confirm('이 계정의 점검 기록 '+n+'건도 함께 삭제할까요?\n\n[확인] 기록까지 삭제\n[취소] 기록은 통합 분석용으로 보존')) delRec=true;
-      us.splice(idx,1); saveUsers(us);
-      try{
-        localStorage.removeItem(KPREFIX+u.id); localStorage.removeItem(SITEKEY+':'+u.id);
-        if(delRec) localStorage.removeItem(histKey(u.id));
-      }catch(e){}
-      admMsg('"'+u.id+'" 계정을 삭제했습니다.'+(n&&!delRec?' (점검 기록은 보존됨)':''), true);
+    var u=findUser(id); if(!u) return;
+    try{
+      if(act==='approve'){
+        var row=document.querySelector('#pendList [data-act="approve"][data-id="'+id+'"]');
+        var sel=row&&row.parentNode.querySelector('select');
+        var role=sel?sel.value:'user'; if(!ROLE_LABEL[role]) role='user';
+        var res=await sb.rpc('safety_admin_update_profile',{
+          p_user_id:u.authId,p_role:role,p_account_status:'active'
+        });
+        if(res.error) throw res.error;
+        admMsg('"'+u.id+'" 가입을 승인했습니다 ('+ROLE_LABEL[role]+').',true);
+      }else if(act==='reject'){
+        if(!confirm('"'+u.id+'" 가입 신청을 거절하고 계정을 삭제할까요?')) return;
+        var del=await sb.rpc('safety_admin_delete_user',{p_user_id:u.authId,p_delete_records:true});
+        if(del.error) throw del.error;
+        admMsg('가입 신청을 거절하고 계정을 삭제했습니다.',true);
+      }else if(act==='pw'){
+        if(!u.email){ admMsg('이 계정에 이메일 주소가 등록되어 있지 않습니다.'); return; }
+        var reset=await sb.auth.resetPasswordForEmail(u.email,{redirectTo:window.location.origin+window.location.pathname});
+        if(reset.error) throw reset.error;
+        admMsg('"'+u.id+'" 계정으로 비밀번호 재설정 메일을 보냈습니다.',true);
+      }else if(act==='toggle'){
+        var status=u.disabled?'active':'disabled';
+        var upd=await sb.rpc('safety_admin_update_profile',{
+          p_user_id:u.authId,p_role:u.role,p_account_status:status
+        });
+        if(upd.error) throw upd.error;
+        admMsg('"'+u.id+'" 계정을 '+(status==='active'?'활성화':'비활성화')+'했습니다.',true);
+      }else if(act==='del'){
+        if(!confirm('"'+u.name+' ('+u.id+')" 계정을 삭제할까요?')) return;
+        var n=recCount(u.id)||0;
+        var delRec=!!(n&&confirm('이 계정의 점검 기록 '+n+'건도 함께 삭제할까요?\n\n[확인] 기록까지 삭제\n[취소] 기록은 통합 분석용으로 보존'));
+        var gone=await sb.rpc('safety_admin_delete_user',{p_user_id:u.authId,p_delete_records:delRec});
+        if(gone.error) throw gone.error;
+        admMsg('"'+u.id+'" 계정을 삭제했습니다.'+(n&&!delRec?' (점검 기록은 보존됨)':''),true);
+      }
+      await refreshUserCache();
+      await refreshRecordCache();
       renderUsers();
-    }
+      updateBadge();
+    }catch(e){ admMsg('계정 작업을 처리하지 못했습니다: '+errorText(e)); }
   }
-  function changeRoleRaw(id, role){
+  async function changeRoleRaw(id,role){
     if(!guard()||!can('admin')) return;
     admMsg('');
-    var us=loadUsers(), u=null;
-    for(var i=0;i<us.length;i++){ if(us[i].id===id) u=us[i]; }
+    var u=findUser(id);
     if(!u||!ROLE_LABEL[role]) return;
-    if(u.id===me.id){ admMsg('본인 권한은 바꿀 수 없습니다.'); renderUsers(); return; }
-    if(u.role==='master' && role!=='master' && activeMasters(us)<=1){ admMsg('마지막 마스터의 권한은 낮출 수 없습니다.'); renderUsers(); return; }
-    u.role=role; saveUsers(us);
-    admMsg('"'+u.id+'" 권한을 '+ROLE_LABEL[role]+'(으)로 변경했습니다.', true);
-    renderUsers();
+    if(u.authId===me.authId){ admMsg('본인 권한은 바꿀 수 없습니다.'); renderUsers(); return; }
+    try{
+      var res=await sb.rpc('safety_admin_update_profile',{
+        p_user_id:u.authId,p_role:role,p_account_status:u.disabled?'disabled':'active'
+      });
+      if(res.error) throw res.error;
+      await refreshUserCache();
+      admMsg('"'+u.id+'" 권한을 '+ROLE_LABEL[role]+'(으)로 변경했습니다.',true);
+      renderUsers();
+    }catch(e){ admMsg('권한을 변경하지 못했습니다: '+errorText(e)); renderUsers(); }
   }
-
+  var pwSelf=true;
+  var addUser=addUserRaw, userAction=userActionRaw, changeRole=changeRoleRaw;
   /* ── 비밀번호 변경 창 ── */
-  var pwTarget=null, pwSelf=false;
   function pwError(m){ var b=$('pwErr'); b.textContent=m; b.classList.add('on'); }
-  var addUser=addUserRaw, userAction=userActionRaw, changeRole=changeRoleRaw, submitPw=submitPwRaw;
-  function openPwModal(id, self){
-    pwTarget=id; pwSelf=self;
-    ['pwCur','pwNew','pwNew2'].forEach(function(k){ $(k).value=''; });
+  function openPwModal(id,self){
+    pwTarget=id; pwSelf=!!self; recoveryMode=false;
+    ['pwCur','pwNew','pwNew2'].forEach(function(k){$(k).value='';});
     $('pwErr').classList.remove('on');
     $('pwCurRow').style.display=self?'':'none';
-    $('pwTitle').textContent=self?'내 비밀번호 변경':'비밀번호 변경 (마스터)';
-    $('pwSub').textContent=self?'현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다.':'"'+id+'" 계정의 새 비밀번호를 지정합니다. 변경하면 해당 계정은 다시 로그인해야 합니다.';
+    $('pwTitle').textContent='비밀번호 변경';
+    $('pwSub').textContent=self?'현재 비밀번호를 확인한 뒤 새 비밀번호로 변경합니다.':'새 비밀번호를 두 번 입력해 주세요.';
     $('pwModal').classList.add('on');
-    setTimeout(function(){ try{ $(self?'pwCur':'pwNew').focus(); }catch(e){} },50);
+    setTimeout(function(){try{$('pwNew').focus();}catch(e){}},50);
   }
-  function closePwModal(){ $('pwModal').classList.remove('on'); pwTarget=null; ['pwCur','pwNew','pwNew2'].forEach(function(k){ $(k).value=''; }); }
-  function submitPwRaw(){
-    if(!guard()) return;
-    if(!pwSelf && !can('admin')){ closePwModal(); return; }
-    var np=$('pwNew').value, np2=$('pwNew2').value;
+  function closePwModal(){
+    $('pwModal').classList.remove('on'); pwTarget=null; recoveryMode=false;
+    ['pwCur','pwNew','pwNew2'].forEach(function(k){$(k).value='';});
+  }
+  async function submitPwRaw(){
+    var np=$('pwNew').value,np2=$('pwNew2').value;
     var err=validPw(np);
-    if(!err && np!==np2) err='새 비밀번호 확인이 일치하지 않습니다.';
-    if(err){ pwError(err); return; }
-    var u=findUser(pwTarget); if(!u){ closePwModal(); return; }
-    var verify=pwSelf ? hashPw($('pwCur').value,u.salt,u.alg||'p1').then(function(h){ return h===u.hash; }) : Promise.resolve(true);
-    verify.then(function(ok){
-      if(!ok){ pwError('현재 비밀번호가 올바르지 않습니다.'); return; }
-      var salt=randHex(16), alg=defaultAlg();
-      return hashPw(np,salt,alg).then(function(h){
-        var us=loadUsers();
-        for(var i=0;i<us.length;i++){
-          if(us[i].id===pwTarget){ us[i].salt=salt; us[i].alg=alg; us[i].hash=h; us[i].pv=(us[i].pv||1)+1; delete us[i].resetReq; u=us[i]; }
-        }
-        saveUsers(us);
-        if(pwSelf){ me.pv=u.pv; writeSession(u); }
-        var who=pwTarget, self=pwSelf;
-        closePwModal();
-        if(self) alert('비밀번호를 변경했습니다.');
-        else admMsg('"'+who+'" 계정의 비밀번호를 변경했습니다. 새 비밀번호를 본인에게 전달하세요.', true);
-      });
-    }).catch(function(e){ pwError(e.message||'변경하지 못했습니다.'); });
+    if(!err&&np!==np2) err='새 비밀번호 확인이 일치하지 않습니다.';
+    if(err){pwError(err);return;}
+    try{
+      if(pwSelf && !recoveryMode){
+        if(!$('pwCur').value){pwError('현재 비밀번호를 입력해 주세요.');return;}
+        var verify=await sb.auth.signInWithPassword({email:me.email,password:$('pwCur').value});
+        if(verify.error){pwError('현재 비밀번호가 올바르지 않습니다.');return;}
+      }
+      var res=await sb.auth.updateUser({password:np});
+      if(res.error) throw res.error;
+      var wasRecovery=recoveryMode;
+      closePwModal();
+      alert('비밀번호를 변경했습니다.');
+      if(wasRecovery){
+        var ur=await sb.auth.getUser();
+        if(ur.data&&ur.data.user) await enterApp(ur.data.user);
+      }
+    }catch(e){pwError('비밀번호를 변경하지 못했습니다: '+errorText(e));}
   }
+  var submitPw=submitPwRaw;
 
   /* ═══ 화면 연결 · 시작 ═══════════════════════════════ */
   function bindUI(){
@@ -2204,16 +2105,14 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       e.preventDefault();
       if(authBusy) return;
       $('authErr').classList.remove('on'); $('authOk').classList.remove('on');
-      var id=normId($('authId').value), pw=$('authPw').value;
-      if(!id||!pw){ authError('ID와 비밀번호를 입력해 주세요.'); return; }
+      var id=normId($('authId').value), email=String($('authEmail').value||'').trim().toLowerCase();
+      var pw=$('authPw').value, nm=$('authName').value, pw2=$('authPw2').value;
       authBusy=true; $('authSubmit').disabled=true;
-      var nm=$('authName').value, pw2=$('authPw2').value;
-      var p=(authMode==='setup')?doSetup(id,nm,pw,pw2)
-        :(authMode==='signup')?doSignup(id,nm,pw,pw2)
-        :(authMode==='reset')?doResetRequest(id,nm,pw,pw2)
-        :doLogin(id,pw);
-      Promise.resolve(p).catch(function(err){ authError((err&&err.message)||'처리 중 오류가 발생했습니다.'); })
-        .then(function(){ authBusy=false; $('authSubmit').disabled=false; $('authPw').value=''; $('authPw2').value=''; });
+      var task=(authMode==='signup')?doSignup(id,nm,email,pw,pw2)
+        :(authMode==='reset')?doResetRequest(email)
+        :doLogin(email,pw);
+      Promise.resolve(task).catch(function(err){authError(errorText(err));})
+        .then(function(){authBusy=false;$('authSubmit').disabled=false;$('authPw').value='';$('authPw2').value='';});
     });
     $('btnLogout').addEventListener('click',function(){ forceLogout(''); });
     $('btnMyPw').addEventListener('click',function(){ if(guard()) openPwModal(me.id,true); });
@@ -2226,7 +2125,7 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       if(e.key==='Escape') closePwModal();
       if(e.key==='Enter'){ e.preventDefault(); submitPw(); }
     });
-    $('btnAddUser').addEventListener('click',addUser);
+    if($('btnAddUser')) $('btnAddUser').addEventListener('click',addUser);
     $('pendList').addEventListener('click',function(e){
       var b=e.target.closest?e.target.closest('button[data-act]'):null;
       if(b) userAction(b.getAttribute('data-act'), b.getAttribute('data-id'));
@@ -2253,20 +2152,30 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
       var f=e.target.files&&e.target.files[0]; if(f) importAllJson(f);
       e.target.value='';
     });
-    document.addEventListener('visibilitychange',function(){ if(!document.hidden && me) guard(); });
+    document.addEventListener('visibilitychange',function(){
+      if(!document.hidden && me){
+        sb.from('profiles').select('account_status,role,display_name').eq('id',me.authId).maybeSingle().then(function(res){
+          if(res.error||!res.data||res.data.account_status!=='active') forceLogout('계정 상태가 변경되어 로그아웃되었습니다.');
+          else if(res.data.role!==me.role||res.data.display_name!==me.name){ enterApp({id:me.authId}); }
+        }).catch(function(){});
+      }
+    });
   }
-  function proceed(){
-    var sess=readSession();
-    if(sess){
-      var u=findUser(sess.id);
-      if(u && !u.disabled && !u.pending && (u.pv||1)===(sess.pv||1)){ enterApp(u); return; }
-      clearSession();
+  async function proceed(){
+    try{
+      var res=await sb.auth.getSession();
+      if(res.error) throw res.error;
+      if(res.data.session){ await enterApp(res.data.session.user); }
+      else showAuth('login');
+    }catch(e){
+      showAuth('login');
+      setNet('bad','Supabase 연결에 실패했습니다. 프로젝트 URL, Publishable Key와 네트워크를 확인해 주세요.');
+      authError(errorText(e));
     }
-    showAuth(loadUsers().length?'login':'setup');
   }
   function boot(){
     bindUI();
-    setNet('warn','이 기기의 브라우저에만 계정과 기록이 저장됩니다. 다른 기기와는 공유되지 않습니다.');
+    setNet('info','Supabase 연결 준비 중…');
     proceed();
   }
   boot();
